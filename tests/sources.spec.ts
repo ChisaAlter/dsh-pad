@@ -86,37 +86,94 @@ describe('command sources', () => {
       OPENAI_API_KEY: 'oa-key',
       ANTHROPIC_API_KEY: 'an-key',
       AWS_SECRET_ACCESS_KEY: 'aws-sec',
+      AWS_ACCESS_KEY_ID: 'AKIA_CANARY_7',
+      AWS_SESSION_TOKEN: 'aws-sess',
       GH_TOKEN: 'gh-tok',
       GITHUB_TOKEN: 'github-tok',
       NPM_TOKEN: 'npm-tok',
+      NPM_CONFIG__AUTHTOKEN: 'canary-8',
+      npm_config__authToken: 'canary-8-lower',
       CUSTOM_API_KEY: 'c-key',
+      CUSTOM_API_KEY_V2: 'c-key-v2',
       APP_SECRET_SALT: 'c-sec',
       AUTH_TOKEN_V2: 'c-tok',
       DB_PASSWORD: 'c-pwd',
+      DB_PASSWD: 'c-passwd',
+      SSH_PASSPHRASE: 'c-passphrase',
       TLS_PRIVATE_KEY: 'c-pk',
       DSH_PAD_PUBLIC_SAFE: 'keep-me',
+      API_KEY: 'canary-1',
+      SECRET_KEY: 'canary-2',
+      PASSWORD: 'canary-3',
+      PASSWD: 'canary-passwd',
+      PASSPHRASE: 'canary-passphrase',
+      PRIVATE_KEY: 'canary-4',
+      TOKEN: 'canary-5',
+      AUTHTOKEN: 'canary-authtoken',
+      CREDENTIAL: 'canary-cred',
+      GOOGLE_APPLICATION_CREDENTIALS: '/tmp/gcp-creds.json',
+      DATABASE_URL: 'postgres://user:canary-6@localhost/db',
+      Database_Url: 'postgres://user:canary-6-mixed@localhost/db',
+      POSTGRES_URL: 'postgres://user:pass@localhost/pg',
+      POSTGRESQL_URL: 'postgresql://user:pass@localhost/pg',
+      REDIS_URL: 'redis://:pass@localhost:6379',
+      MONGO_URI: 'mongodb://user:pass@localhost/db',
+      MONGODB_URI: 'mongodb+srv://user:pass@cluster/db',
+      SENTRY_DSN: 'https://key@sentry.io/123',
+      DB_CONNECTION_STRING: 'Server=tcp:db;Password=secret',
     }
-    const clean = sanitizedCommandEnv({ ...vars, SAFE_PLAIN_VAR: 'visible' })
+    const preserved: Record<string, string> = {
+      SAFE_PLAIN_VAR: 'visible',
+      PATH: '/usr/bin',
+      Path: 'C:\\Windows\\System32',
+      ComSpec: 'C:\\Windows\\System32\\cmd.exe',
+      SystemRoot: 'C:\\Windows',
+    }
+    const clean = sanitizedCommandEnv({ ...vars, ...preserved })
     for (const key of Object.keys(vars)) expect(clean[key]).toBeUndefined()
-    expect(clean['SAFE_PLAIN_VAR']).toBe('visible')
+    for (const [key, value] of Object.entries(preserved)) expect(clean[key]).toBe(value)
 
-    const runtimeVars: Record<string, string> = { ...vars, SAFE_PLAIN_VAR: 'visible' }
+    const canaries: Record<string, string> = {
+      DSH_TEST_SECRET: 'dsh-val',
+      DSHD_TEST_SECRET: 'dshd-val',
+      DEEPSEEK_API_KEY: 'ds-key',
+      GH_TOKEN: 'gh-tok',
+      DB_PASSWORD: 'c-pwd',
+      API_KEY: 'canary-1',
+      SECRET_KEY: 'canary-2',
+      PASSWORD: 'canary-3',
+      PRIVATE_KEY: 'canary-4',
+      TOKEN: 'canary-5',
+      CUSTOM_API_KEY_V2: 'canary-v2',
+      DATABASE_URL: 'postgres://user:canary-6@localhost/db',
+      AWS_ACCESS_KEY_ID: 'AKIA_CANARY_7',
+      NPM_CONFIG__AUTHTOKEN: 'canary-8',
+      GOOGLE_APPLICATION_CREDENTIALS: '/tmp/gcp-creds.json',
+      SENTRY_DSN: 'https://key@sentry.io/123',
+      DB_CONNECTION_STRING: 'Server=tcp:db;Password=secret',
+    }
+    const runtimeVars: Record<string, string> = { ...canaries, SAFE_PLAIN_VAR: 'visible' }
     for (const [k, v] of Object.entries(runtimeVars)) {
       saved[k] = process.env[k]
       process.env[k] = v
     }
     try {
       const reading = await runSource({
-        id: 'env',
+        id: 'verify-env',
         kind: 'command',
-        command: 'node -e "console.log(JSON.stringify({ dsh: process.env.DSH_TEST_SECRET ?? null, dshd: process.env.DSHD_TEST_SECRET ?? null, ds: process.env.DEEPSEEK_API_KEY ?? null, gh: process.env.GH_TOKEN ?? null, pwd: process.env.DB_PASSWORD ?? null, safe: process.env.SAFE_PLAIN_VAR ?? null }))"',
+        command: 'node -e "console.log(JSON.stringify(Object.fromEntries(Object.keys(process.env).map(k => [k, true]))))"',
         parse: 'json',
         intervalSec: 5,
       }, noSecrets)
-      expect(reading).toMatchObject({
-        ok: true,
-        value: { dsh: null, dshd: null, ds: null, gh: null, pwd: null, safe: 'visible' },
-      })
+      expect(reading.ok).toBe(true)
+      const seenEnv = reading.value as Record<string, boolean>
+      const seenLower = new Set(Object.keys(seenEnv).map(k => k.toLowerCase()))
+      for (const key of Object.keys(canaries)) {
+        expect(seenEnv[key]).toBeUndefined()
+        expect(seenLower.has(key.toLowerCase())).toBe(false)
+      }
+      expect(seenEnv['SAFE_PLAIN_VAR']).toBe(true)
+      expect(seenLower.has('path')).toBe(true)
     } finally {
       for (const [k, v] of Object.entries(saved)) {
         if (v === undefined) delete process.env[k]
