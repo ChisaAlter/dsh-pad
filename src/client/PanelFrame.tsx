@@ -11,7 +11,8 @@ import { type PointerEvent as ReactPointerEvent, useEffect, useLayoutEffect, use
 import type { PanelRunResult, PanelView } from '../shared/types.ts'
 import { classifyFrameLoad, shouldRecoverFrame } from './frame-lifecycle.ts'
 import { HistorySync } from './history-sync.ts'
-import { clampPanelHeight, type HistoryPoint } from './pad-client.ts'
+import { clampPanelHeight, MAX_PANEL_HEIGHT, MIN_PANEL_HEIGHT, type HistoryPoint } from './pad-client.ts'
+import { resizableSeparatorProps } from './ResizableSeparator.tsx'
 import { frameDocument } from './panel-document.ts'
 import { encodePanelState, isSafeStateKey, parsePanelState, STATE_PREFIX } from './panel-state.ts'
 import type { ThemeSnapshot } from './theme.ts'
@@ -65,6 +66,8 @@ export interface PanelFrameProps {
   /** Persist a dragged height, or clear it with `undefined` (back to auto). */
   readonly onHeightChange?: (height: number | undefined) => void
   readonly resizeLabel: string
+  /** Optional accessible value text formatter for the height separator. */
+  readonly resizeValueText?: (height: number, auto: boolean) => string
   /** Hide the bottom drag handle (used by the zoomed view). */
   readonly resizable?: boolean
 }
@@ -82,7 +85,7 @@ type FrameMessage =
   | { kind: 'ok' }
   | { kind: 'error', message: string }
 
-export function PanelFrame({ view, histories, theme, lang, onRefresh, onAsk, onRun, onScriptError, onEscape, height, onHeightChange, resizeLabel, resizable = true }: PanelFrameProps) {
+export function PanelFrame({ view, histories, theme, lang, onRefresh, onAsk, onRun, onScriptError, onEscape, height, onHeightChange, resizeLabel, resizeValueText, resizable = true }: PanelFrameProps) {
   const frameRef = useRef<HTMLIFrameElement>(null)
   const readyRef = useRef(false)
   const loadsRef = useRef(0)
@@ -334,13 +337,24 @@ export function PanelFrame({ view, histories, theme, lang, onRefresh, onAsk, onR
       {resizable && !stopped
         ? (
           <div
-            className="dshpad-frame-handle"
-            role="separator"
-            aria-orientation="horizontal"
-            aria-label={resizeLabel}
-            title={resizeLabel}
-            onPointerDown={startResize}
-            onDoubleClick={() => onHeightChange?.(undefined)}
+            {...resizableSeparatorProps({
+              className: 'dshpad-frame-handle',
+              orientation: 'horizontal',
+              label: resizeLabel,
+              title: resizeLabel,
+              value: Math.round(renderedHeight),
+              min: MIN_PANEL_HEIGHT,
+              max: MAX_PANEL_HEIGHT,
+              valueText: resizeValueText
+                ? resizeValueText(Math.round(renderedHeight), height === undefined && fixedHeight === undefined)
+                : `${Math.round(renderedHeight)} px`,
+              step: 16,
+              largeStep: 48,
+              onChange: next => onHeightChange?.(clampPanelHeight(next)),
+              onReset: () => onHeightChange?.(undefined),
+              onPointerDown: startResize,
+              onDoubleClick: () => onHeightChange?.(undefined),
+            })}
           />
           )
         : null}

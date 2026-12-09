@@ -388,3 +388,21 @@ export function rowTemplate(split: LayoutSplit, gap: number): string {
 export function totalWeight(split: LayoutSplit): number {
   return split.weights.reduce((sum, weight) => sum + clampWeight(weight), 0) || 1
 }
+
+/** Reset all split weights in the tree to equal proportions. */
+export function equalizeSplits(node: LayoutNode | null): LayoutNode | null {
+  if (node === null || node.kind === 'leaf') return node
+  return {
+    kind: 'split',
+    dir: node.dir,
+    children: node.children.map(child => equalizeSplits(child)!),
+    weights: node.children.map(() => 1),
+  }
+}
+
+/** Whether the layout tree contains any horizontal column split. */
+export function hasRowSplit(node: LayoutNode | null): boolean {
+  if (node === null || node.kind === 'leaf') return false
+  if (node.dir === 'row' && node.children.length > 1) return true
+  return node.children.some(child => hasRowSplit(child))
+}
