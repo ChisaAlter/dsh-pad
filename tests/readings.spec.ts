@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { DataHub } from '../src/host/hub.ts'
-import { HISTORY_POINTS, MAX_CACHED_VALUE_CHARS, ReadingCache } from '../src/host/readings.ts'
+import { HISTORY_POINTS, MAX_CACHED_HISTORY_CHARS, MAX_CACHED_VALUE_CHARS, ReadingCache } from '../src/host/readings.ts'
 import { PanelStore, sourcesFingerprint } from '../src/host/store.ts'
 import type { PanelDefinition, PanelRecord, PanelSource, SourceReading } from '../src/shared/types.ts'
 
@@ -136,6 +136,116 @@ describe('ReadingCache', () => {
     expect(points.length).toBeGreaterThan(1)
     expect(points.length).toBeLessThan(HISTORY_POINTS)
     expect(String(points[points.length - 1]?.value).startsWith('000019')).toBe(true)
+  })
+
+  it('matches JSON.stringify(points).length exactly at MAX_CACHED_HISTORY_CHARS across boundaries, ties, and reloads', async () => {
+    const file = await cachePath()
+    const source = httpSource('metrics')
+    const key = sourcesFingerprint([source])
+    const cache = new ReadingCache(file)
+
+    // Pick 9 points that fit just under MAX_CACHED_HISTORY_CHARS.
+    const baseAt = (minute: number): string => new Date(Date.UTC(2026, 9, 23, 0, minute)).toISOString()
+    const makeReading = (len: number, minute: number, durationMs?: number): SourceReading => ({
+      ok: true,
+      value: 'a'.repeat(len),
+      at: baseAt(minute),
+      ...(durationMs === undefined ? {} : { durationMs }),
+    })
+
+    // First 8 readings of 15_000-char string values (~15_050 chars each, total ~120_400).
+    const expected: SourceReading[] = []
+    for (let i = 0; i < 8; i += 1) {
+      const point = makeReading(15_000, i, 10 + i)
+      cache.remember('p_1', 'metrics', key, point)
+      expected.push(point)
+    }
+    const currentLen = JSON.stringify(expected).length
+    expect(currentLen).toBeLessThan(MAX_CACHED_HISTORY_CHARS)
+
+    // Compute exact remaining chars so the 9th point lands on MAX_CACHED_HISTORY_CHARS exactly.
+    const empty9 = makeReading(0, 8, 20)
+    const overhead = JSON.stringify(empty9).length + 1 // comma + wrapper
+    const exactFill = MAX_CACHED_HISTORY_CHARS - currentLen - overhead
+    expect(exactFill).toBeGreaterThan(0)
+    expect(exactFill).toBeLessThanOrEqual(MAX_CACHED_VALUE_CHARS - 2)
+
+    const exactPoint = makeReading(exactFill, 8, 20)
+    cache.remember('p_1', 'metrics', key, exactPoint)
+    expected.push(exactPoint)
+    expect(JSON.stringify(expected).length).toBe(MAX_CACHED_HISTORY_CHARS)
+    expect(cache.history('p_1')['metrics']).toHaveLength(9)
+
+    // Replacing the last point with the same timestamp and 1 extra char exceeds the limit by 1 -> evicts point 0.
+    const overByOne = makeReading(exactFill + 1, 8, 20)
+    cache.remember('p_1', 'metrics', key, overByOne)
+    expect(cache.history('p_1')['metrics']).toHaveLength(8)
+    expect(cache.history('p_1')['metrics']?.[0]?.at).toBe(baseAt(1))
+    expect(cache.history('p_1')['metrics']?.[7]?.value).toBe(overByOne.value)
+
+    // Flush to disk and verify v2 schema omits internal size metadata.
+    await cache.flush()
+    const disk = JSON.parse(await readFile(file, 'utf8')) as {
+      version: number
+      panels: Record<string, Record<string, Record<string, unknown>>>
+    }
+    expect(disk.version).toBe(2)
+    const persistedEntry = disk.panels['p_1']!['metrics']!
+    expect(Object.keys(persistedEntry).sort()).toEqual(['key', 'points'])
+    const persistedPoints = persistedEntry['points'] as SourceReading[]
+    expect(JSON.stringify(persistedPoints).length).toBeLessThanOrEqual(MAX_CACHED_HISTORY_CHARS)
+
+    // Reload into a fresh cache and verify subsequent remember() evicts with exact parity.
+    const reloaded = new ReadingCache(file)
+    await reloaded.load([panel('p_1', [source])])
+    const restoredPoints = [...persistedPoints]
+
+    // First shrink the last point via timestamp tie, then append a large point.
+    const shrunkTie = makeReading(100, 8, 5)
+    reloaded.remember('p_1', 'metrics', key, shrunkTie)
+    restoredPoints[restoredPoints.length - 1] = shrunkTie
+    expect(reloaded.history('p_1')['metrics']).toHaveLength(restoredPoints.length)
+
+    // Append two more 15_000-char points and compare against brute-force JSON.stringify trimming.
+    for (const minute of [9, 10]) {
+      const next = makeReading(15_000, minute, 30)
+      reloaded.remember('p_1', 'metrics', key, next)
+      restoredPoints.push(next)
+      while (restoredPoints.length > 1 && JSON.stringify(restoredPoints).length > MAX_CACHED_HISTORY_CHARS) {
+        restoredPoints.shift()
+      }
+      expect(reloaded.history('p_1')['metrics']?.map(p => p.at)).toEqual(restoredPoints.map(p => p.at))
+      expect(JSON.stringify(restoredPoints).length).toBeLessThanOrEqual(MAX_CACHED_HISTORY_CHARS)
+    }
+
+    await reloaded.flush()
+    cache.dispose()
+    reloaded.dispose()
+  })
+
+  it('rejects deep JSON by default, skips assertSourceJson when validated, and ignores circular values', async () => {
+    const file = await cachePath()
+    const source = httpSource('balance')
+    const key = sourcesFingerprint([source])
+    const cache = new ReadingCache(file)
+    const deep70 = JSON.parse('['.repeat(70) + '1' + ']'.repeat(70))
+
+    // Untrusted call rejects depth > MAX_SOURCE_JSON_DEPTH (64).
+    cache.remember('p_1', 'balance', key, reading(deep70, '2026-10-23T08:00:00.000Z'))
+    expect(cache.history('p_1')).toEqual({})
+
+    // Pre-validated caller skips redundant assertSourceJson traversal.
+    cache.remember('p_1', 'balance', key, reading(deep70, '2026-10-23T08:01:00.000Z'), { validated: true })
+    expect(cache.history('p_1')['balance']).toHaveLength(1)
+
+    // Non-serializable circular values are still safely ignored even when validated is true.
+    const circular: Record<string, unknown> = {}
+    circular['self'] = circular
+    cache.remember('p_1', 'balance', key, reading(circular, '2026-10-23T08:02:00.000Z'), { validated: true })
+    expect(cache.history('p_1')['balance']).toHaveLength(1)
+    expect(cache.history('p_1')['balance']?.[0]?.at).toBe('2026-10-23T08:01:00.000Z')
+    await cache.flush()
+    cache.dispose()
   })
 
   it('reads a cache file written before rings existed', async () => {
