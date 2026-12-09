@@ -42,10 +42,6 @@ export interface AgentRefreshOptions {
 const CHECK_EVERY_MS = 30_000
 const STATE_RETRY_MS = 250
 const MAX_STATE_RETRY_MS = 5000
-const GLOBAL_PAD_TOOLS: readonly string[] = [
-  'pad_list', 'pad_get', 'pad_test_source', 'pad_models', 'pad_guide',
-  'pad_create', 'pad_update', 'pad_refresh', 'pad_delete',
-]
 /** Inherited read-only fetch/search tools a background refresh agent may keep. */
 const REFRESH_READONLY_TOOLS = new Set([
   'web_search', 'web_fetch', 'read_file', 'list_dir', 'glob', 'grep', 'search_files', 'read', 'ls',
@@ -302,7 +298,7 @@ export class AgentRefresher {
                 const deny = inherited.filter(name => name.startsWith('pad_'))
                 toolsService.restrict({ allow, ...(deny.length > 0 ? { deny } : {}) })
               } else {
-                toolsService.restrict({ allow: [], deny: GLOBAL_PAD_TOOLS })
+                toolsService.restrict({ allow: [] })
               }
             }
             if (typeof toolsService?.guard === 'function') {

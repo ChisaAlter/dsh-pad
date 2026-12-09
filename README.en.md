@@ -52,7 +52,7 @@ Card colors follow dsh’s light / dark theme, and the CSS variables inside the 
 
 ## Install
 
-Requires dsh ≥ 0.2.1-rc.2, on the Web UI (`dsh web`) or the Whale Isle desktop app.
+Requires dsh ≥ 0.2.3-alpha.2, on the Web UI (`dsh web`) or the Whale Isle desktop app.
 
 The plugin is registered as a **bundle** (written into the profile’s `dsh.profile.bundles`). Do **not** copy the contents of this repository’s `cordis.patch.yml` into the profile’s `cordis.patch.yml` by hand: there is no matching module resolution there, and the whole app will fail to start.
 
@@ -64,7 +64,7 @@ node scripts/doctor.mjs
 dsh plugin --profile web add /path/to/dsh-pad
 
 # from GitHub (the repo ships a built lib/, so no build script is needed)
-dsh plugin --profile web add github:ChisaAlter/dsh-pad#v0.4.5
+dsh plugin --profile web add github:ChisaAlter/dsh-pad#v0.4.6
 ```
 
 `lib/index.js` and `lib/client.js` are the only runtime entry points. The repository commits them to git precisely so that installing from GitHub does not depend on build scripts (pnpm refuses to run a dependency’s build scripts by default). If you change the source, run `npm install && npm run build` in the plugin directory first, then install.

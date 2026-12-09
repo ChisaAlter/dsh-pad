@@ -74,7 +74,7 @@ describe('Host activation ownership', () => {
       expect(env.tools.size).toBe(0)
       expect(env.logs).toHaveLength(1)
       env.unblock()
-      await fiber.restart()
+      await fiber.update(fiber.config, true)
       await fiber.await()
       expect(fiber.state).toBe(2)
       expect(env.routes.size).toBe(6)
