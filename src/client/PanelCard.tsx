@@ -66,9 +66,27 @@ const MenuIcon = {
   undo: <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.2 6.6h6.2a3.6 3.6 0 0 1 0 7.2H6" /><path d="M5.8 4L3.2 6.6l2.6 2.6" /></svg>,
   up: <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3.4M4.2 7.2L8 3.4l3.8 3.8" /></svg>,
   down: <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v9.6M4.2 8.8L8 12.6l3.8-3.8" /></svg>,
+  left: <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.2" y="3" width="5.2" height="10" rx="1" /><rect x="8.8" y="3" width="5" height="10" rx="1" /><path d="M5.6 8H3.8" /></svg>,
+  right: <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.2" y="3" width="5" height="10" rx="1" /><rect x="8.6" y="3" width="5.2" height="10" rx="1" /><path d="M10.4 8h1.8" /></svg>,
+  swap: <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5.5h10M10.5 3L13 5.5 10.5 8M13 10.5H3M5.5 8L3 10.5 5.5 13" /></svg>,
+  bottom: <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v7M5 7.5L8 10.5l3-3M3 13h10" /></svg>,
+  taller: <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v11M5.5 5L8 2.5 10.5 5M5.5 11L8 13.5 10.5 11" /></svg>,
+  shorter: <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v4M5.5 4.5L8 6.5l2.5-2M8 13.5v-4M5.5 11.5L8 9.5l2.5 2" /></svg>,
+  auto: <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M8 3v10" /></svg>,
   model: <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5.2h10M3 10.8h10" /><circle cx="6.2" cy="5.2" r="1.5" /><circle cx="9.8" cy="10.8" r="1.5" /></svg>,
   span: <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="7" height="10" rx="1" /><rect x="11" y="3" width="3" height="10" rx="1" /></svg>,
   trash: <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.6h10M6.4 4.6V2.9h3.2v1.7M4.9 4.6l.5 8.5h5.2l.5-8.5" /></svg>,
+}
+
+export type PanelCardMenuIcon = 'up' | 'down' | 'left' | 'right' | 'swap' | 'bottom' | 'taller' | 'shorter' | 'auto' | 'trash'
+
+export interface PanelCardMenuAction {
+  readonly id?: string
+  readonly label: string
+  readonly icon?: PanelCardMenuIcon
+  readonly disabled?: boolean
+  readonly danger?: boolean
+  readonly run: () => void
 }
 
 export interface PanelCardProps {
@@ -89,8 +107,10 @@ export interface PanelCardProps {
   /** Optional local height override (decouples embedded surfaces from the floating dock). */
   readonly height?: number
   readonly onHeightChange?: (height: number | undefined) => void
-  /** Presentation actions for the Whale sidebar, not panel deletion. */
-  readonly sidebarActions?: readonly { label: string; icon?: 'up' | 'down' | 'trash'; disabled?: boolean; run: () => void }[]
+  /** Layout or contextual actions added to the card menu above delete. */
+  readonly menuActions?: readonly PanelCardMenuAction[]
+  /** Presentation actions for the Whale sidebar, replacing panel deletion. */
+  readonly sidebarActions?: readonly PanelCardMenuAction[]
 }
 
 function CardStatus({ t, updated, refreshing, attention, active }: {
@@ -102,7 +122,7 @@ function CardStatus({ t, updated, refreshing, attention, active }: {
   return <span className={`dshpad-card-meta${attention ? ' is-alert' : ''}`}>{meta}</span>
 }
 
-export function PanelCard({ view, client, theme, lang, t, clockActive, fresh, dragging, dropTarget, dropZone, onAsk, onExpand, onDragStart, height, onHeightChange, sidebarActions }: PanelCardProps) {
+export function PanelCard({ view, client, theme, lang, t, clockActive, fresh, dragging, dropTarget, dropZone, onAsk, onExpand, onDragStart, height, onHeightChange, menuActions, sidebarActions }: PanelCardProps) {
   const [menuOpen, setMenuOpen] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [modelOpen, setModelOpen] = useState(false)
@@ -236,7 +256,7 @@ export function PanelCard({ view, client, theme, lang, t, clockActive, fresh, dr
     <article className={`dshpad-card${fresh ? ' is-fresh' : ''}${folded ? ' is-folded' : ''}${dragging ? ' is-dragging' : ''}${dropTarget ? ' is-drop-target' : ''}${dropZone === undefined ? '' : ` is-drop-${dropZone}`}`}
       aria-label={definition.title} data-panel-id={view.id}>
       <header className="dshpad-card-head" onPointerDown={startHeaderDrag}>
-        {onDragStart && <span className="dshpad-card-grip" title={t('card.drag')} aria-label={t('card.drag')} role="button" tabIndex={-1}>
+        {onDragStart && <span className="dshpad-card-grip" title={t('card.drag')} aria-hidden="true">
           {Icon.grip}
         </span>}
         <div className="dshpad-card-actions" ref={menuRef}>
@@ -265,13 +285,26 @@ export function PanelCard({ view, client, theme, lang, t, clockActive, fresh, dr
                   <span className="dshpad-menu-value">{modelLabel}</span>
                 </button>
                 <hr />
+                {menuActions && menuActions.length > 0 ? (
+                  <>
+                    {menuActions.map(action => (
+                      <button key={action.id ?? action.label} type="button" role="menuitem"
+                        className={action.danger ? 'is-danger' : undefined}
+                        disabled={action.disabled}
+                        onClick={() => { setMenuOpen(false); action.run() }}>
+                        {action.icon ? <span className="dshpad-mi">{MenuIcon[action.icon]}</span> : null}
+                        {action.label}
+                      </button>
+                    ))}
+                    <hr />
+                  </>
+                ) : null}
                 {sidebarActions ? sidebarActions.map(action => (
-                  <button key={action.label} type="button" role="menuitem" disabled={action.disabled}
+                  <button key={action.id ?? action.label} type="button" role="menuitem"
+                    className={action.danger ? 'is-danger' : undefined}
+                    disabled={action.disabled}
                     onClick={() => { setMenuOpen(false); action.run() }}>
-                    {action.icon === 'up' ? <span className="dshpad-mi">{MenuIcon.up}</span>
-                      : action.icon === 'down' ? <span className="dshpad-mi">{MenuIcon.down}</span>
-                      : action.icon === 'trash' ? <span className="dshpad-mi">{MenuIcon.trash}</span>
-                      : null}
+                    {action.icon ? <span className="dshpad-mi">{MenuIcon[action.icon]}</span> : null}
                     {action.label}
                   </button>
                 )) : <button type="button" role="menuitem" className="is-danger" onClick={() => {
@@ -388,6 +421,7 @@ export function PanelCard({ view, client, theme, lang, t, clockActive, fresh, dr
                   height={onHeightChange === undefined ? client.panelHeight(view.id) : height}
                   onHeightChange={onHeightChange ?? (next => client.setPanelHeight(view.id, next))}
                   resizeLabel={t('card.resize')}
+                  resizeValueText={(value, auto) => t(auto ? 'separator.autoPx' : 'separator.px', { value })}
                 />
                 )}
             {agent

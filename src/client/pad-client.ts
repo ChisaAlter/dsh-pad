@@ -68,7 +68,7 @@ function isPanelData(raw: unknown): raw is PanelData {
 }
 
 const LAYOUT_KEY = 'dsh-pad:layout'
-const DEFAULT_WIDTH = 352
+export const DEFAULT_WIDTH = 352
 export const MIN_WIDTH = 288
 export const MAX_WIDTH = 980
 export const MIN_PANEL_HEIGHT = 120

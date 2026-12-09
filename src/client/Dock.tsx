@@ -25,10 +25,14 @@ import { dockSafeTop, readViewport, watchViewport, type Viewport } from './windo
 import {
   BALL_MARGIN,
   BALL_SIZE,
+  DEFAULT_WIDTH,
+  MAX_PANEL_HEIGHT,
   MAX_WIDTH,
   MIN_DOCK_HEIGHT,
+  MIN_PANEL_HEIGHT,
   MIN_WIDTH,
   awaitingFirstData,
+  clampPanelHeight,
   defaultBall,
   type PadClient,
   type Point,
@@ -39,18 +43,25 @@ import {
   type LayoutNode,
   dropOnLeaf,
   dropZoneFor,
+  equalizeSplits,
+  hasRowSplit,
+  leaf,
+  leafIds,
+  makeSplit,
   moveToRoot,
   nodeAtPath,
   normalizeTree,
   normalizedWeights,
   rowTemplate,
+  swapLeaves,
   withWeightsAtPath,
 } from './layout.ts'
 import type { PadUpdateInfo } from '../shared/types.ts'
-import { PanelCard, type Translate, needsAttention } from './PanelCard.tsx'
+import { PanelCard, type PanelCardMenuAction, type Translate, needsAttention } from './PanelCard.tsx'
 import type { PadKey } from './locales.ts'
 import { PanelFrame } from './PanelFrame.tsx'
 import { RenderBoundary } from './RenderBoundary.tsx'
+import { resizableSeparatorProps } from './ResizableSeparator.tsx'
 import { PointerGestures } from './gesture.ts'
 import { type ThemeSnapshot, readTheme, watchTheme } from './theme.ts'
 
@@ -67,10 +78,29 @@ const COLLAPSE_CENTER_FROM_RIGHT = COLLAPSE_RIGHT + COLLAPSE_SIZE / 2
 const COLLAPSE_CENTER_Y = COLLAPSE_TOP + COLLAPSE_SIZE / 2
 
 const Icon = {
+  layout: <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="2" /><path d="M7 2.5v11M7 8h6.5" /></svg>,
   plus: <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" /></svg>,
   refresh: <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3" /></svg>,
   download: <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v7.2M5 7l3 3 3-3M3 13.5h10" /></svg>,
   close: <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" /></svg>,
+}
+
+const BALL_KEY_STEP = 24
+const DOCK_MOVE_STEP = 48
+const DOCK_SIZE_STEP = 48
+const PANEL_HEIGHT_STEP = 48
+const SEPARATOR_PX_STEP = 16
+const SEPARATOR_PX_LARGE_STEP = 48
+const SPLIT_PCT_STEP = 5
+const SPLIT_PCT_LARGE_STEP = 15
+const SPLIT_MIN_PCT = 15
+const SPLIT_MAX_PCT = 85
+
+const EDGE_KEY: Record<BallEdge, PadKey> = {
+  left: 'edge.left',
+  right: 'edge.right',
+  top: 'edge.top',
+  bottom: 'edge.bottom',
 }
 
 const STAR_PATH = 'M14 6.3C14.8 10.8 17.2 13.2 21.7 14C17.2 14.8 14.8 17.2 14 21.7C13.2 17.2 10.8 14.8 6.3 14C10.8 13.2 13.2 10.8 14 6.3Z'
@@ -169,6 +199,9 @@ export function createDock(client: PadClient) {
     const [updateOpen, setUpdateOpen] = useState(false)
     const [updateBusy, setUpdateBusy] = useState(false)
     const [updateError, setUpdateError] = useState<string>()
+    const [layoutMenuOpen, setLayoutMenuOpen] = useState(false)
+    const [announcement, setAnnouncement] = useState('')
+    const layoutMenuRef = useRef<HTMLDivElement>(null)
     const closeTimer = useRef<ReturnType<typeof setTimeout>>()
     const transitionTimer = useRef<ReturnType<typeof setTimeout>>()
     const clickTimer = useRef<ReturnType<typeof setTimeout>>()
@@ -246,6 +279,29 @@ export function createDock(client: PadClient) {
       document.addEventListener('keydown', onKey, { capture: true })
       return () => document.removeEventListener('keydown', onKey, { capture: true })
     }, [updateOpen, focusedId])
+
+    useEffect(() => {
+      if (!layoutMenuOpen || focusedId !== undefined) return
+      const onPointerDown = (event: Event): void => {
+        if (!layoutMenuRef.current?.contains(event.target as Node)) setLayoutMenuOpen(false)
+      }
+      const onKeyDown = (event: KeyboardEvent): void => {
+        if (event.key === 'Escape') {
+          event.stopPropagation()
+          setLayoutMenuOpen(false)
+        }
+      }
+      document.addEventListener('pointerdown', onPointerDown, { capture: true })
+      document.addEventListener('keydown', onKeyDown, { capture: true })
+      return () => {
+        document.removeEventListener('pointerdown', onPointerDown, { capture: true })
+        document.removeEventListener('keydown', onKeyDown, { capture: true })
+      }
+    }, [layoutMenuOpen, focusedId])
+
+    useEffect(() => {
+      if (!snap.layout.expanded) setLayoutMenuOpen(false)
+    }, [snap.layout.expanded])
 
     useEffect(() => {
       // The panel was deleted (or the list reloaded) while zoomed.
@@ -618,7 +674,28 @@ export function createDock(client: PadClient) {
       if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault()
         openFromBall(ballPoint)
+        return
       }
+      const edgeByKey: Partial<Record<string, BallEdge>> = {
+        ArrowLeft: 'left',
+        ArrowRight: 'right',
+        ArrowUp: 'top',
+        ArrowDown: 'bottom',
+      }
+      const edge = edgeByKey[event.key]
+      if (edge === undefined) return
+      event.preventDefault()
+      if (event.shiftKey) {
+        const snapped = positionAtBallEdge(ballPoint, edge, viewport.width, viewport.height, viewport.controls)
+        client.setLayout({ ball: snapped, ballEdge: edge, dock: null })
+        setAnnouncement(t('announce.ballSnapped', { edge: t(EDGE_KEY[edge]) }))
+        return
+      }
+      const dx = event.key === 'ArrowLeft' ? -BALL_KEY_STEP : event.key === 'ArrowRight' ? BALL_KEY_STEP : 0
+      const dy = event.key === 'ArrowUp' ? -BALL_KEY_STEP : event.key === 'ArrowDown' ? BALL_KEY_STEP : 0
+      const nudged = clampBall({ x: ballPoint.x + dx, y: ballPoint.y + dy }, viewport.width, viewport.height, viewport.controls)
+      client.setLayout({ ball: nudged, ballEdge: null, dock: null })
+      setAnnouncement(t('announce.ballMoved', { x: nudged.x, y: nudged.y }))
     }
 
     // Move the whole window from a pointer that started at (startX, startY).
@@ -659,7 +736,8 @@ export function createDock(client: PadClient) {
     // current height so moving it down does not squeeze it against the floor.
     const onHeadPointerDown = (event: ReactPointerEvent<HTMLElement>): void => {
       if (event.button !== 0) return
-      if ((event.target as HTMLElement).closest('button') !== null) return
+      const target = event.target as HTMLElement
+      if (target.closest('button') !== null || target.closest('.dshpad-dock-menu-wrap') !== null) return
       event.preventDefault()
       gestures.start(event, dockMove(event.clientX, event.clientY))
     }
@@ -818,6 +896,211 @@ export function createDock(client: PadClient) {
       })
     }
 
+    const currentDockHeight = Math.round(renderedHeight ?? asideRef.current?.getBoundingClientRect().height ?? openHeight)
+    const maxResizeWidth = Math.max(BALL_SIZE, Math.min(MAX_WIDTH, widthLimit))
+    const minResizeWidth = Math.min(MIN_WIDTH, maxResizeWidth)
+    const maxBottomHeight = Math.max(BALL_SIZE, viewport.height - dockPoint.y - dockMargin)
+    const minBottomHeight = Math.min(MIN_DOCK_HEIGHT, maxBottomHeight)
+    const topMinY = dockSafeTop(dockPoint.x, dockWidth, viewport, dockMargin)
+    const dockBottomY = Math.min(dockPoint.y + currentDockHeight, viewport.height - dockMargin)
+    const maxTopHeight = Math.max(BALL_SIZE, Math.round(dockBottomY - topMinY))
+    const minTopHeight = Math.min(MIN_DOCK_HEIGHT, maxTopHeight)
+
+    const resizeDockWidth = (nextWidth: number): void => {
+      const clamped = Math.round(clamp(nextWidth, minResizeWidth, maxResizeWidth))
+      const right = dockPoint.x + dockWidth
+      const nextPoint = clampDock({ x: Math.round(right - clamped), y: dockPoint.y }, clamped, viewport, savedHeight ?? maxHeight, dockMargin)
+      client.setLayout({ width: clamped, dock: nextPoint })
+      setAnnouncement(t('announce.dockWidth', { value: clamped }))
+    }
+
+    const resizeDockTopHeight = (nextHeight: number): void => {
+      const clamped = Math.round(clamp(nextHeight, minTopHeight, maxTopHeight))
+      const nextTop = Math.round(clamp(dockBottomY - clamped, topMinY, Math.max(topMinY, dockBottomY - minTopHeight)))
+      const finalHeight = Math.round(dockBottomY - nextTop)
+      client.setLayout({ dockHeight: finalHeight, dock: { x: dockPoint.x, y: nextTop }, width: dockWidth })
+      setAnnouncement(t('announce.dockHeight', { value: finalHeight }))
+    }
+
+    const resizeDockBottomHeight = (nextHeight: number): void => {
+      const clamped = Math.round(clamp(nextHeight, minBottomHeight, maxBottomHeight))
+      const nextPoint = clampDock(dockPoint, dockWidth, viewport, clamped, dockMargin)
+      client.setLayout({ dockHeight: clamped, dock: nextPoint, width: dockWidth })
+      setAnnouncement(t('announce.dockHeight', { value: clamped }))
+    }
+
+    const resetDockHeight = (): void => {
+      setDragHeight(undefined)
+      client.setDockHeight(undefined)
+      setAnnouncement(t('announce.dockHeightAuto'))
+    }
+
+    const moveDockBy = (dx: number, dy: number): void => {
+      const height = clamp(currentDockHeight, BALL_SIZE, Math.max(BALL_SIZE, viewport.height - dockMargin * 2))
+      const next = clampDock({ x: dockPoint.x + dx, y: dockPoint.y + dy }, dockWidth, viewport, height, dockMargin)
+      client.setLayout({ dock: next, dockHeight: savedHeight ?? height, width: dockWidth })
+      setAnnouncement(t('announce.dockMoved', { x: next.x, y: next.y }))
+    }
+
+    const snapDockToEdge = (edge: BallEdge): void => {
+      const edgeBall = positionAtBallEdge(ballPoint, edge, viewport.width, viewport.height, viewport.controls)
+      const target: Point = edge === 'left'
+        ? { x: dockMargin, y: dockPoint.y }
+        : edge === 'right'
+          ? { x: viewport.width - dockWidth - dockMargin, y: dockPoint.y }
+          : edge === 'top'
+            ? { x: dockPoint.x, y: dockSafeTop(dockPoint.x, dockWidth, viewport, dockMargin) }
+            : { x: dockPoint.x, y: viewport.height - currentDockHeight - dockMargin }
+      const snappedDock = clampDock(target, dockWidth, viewport, savedHeight ?? currentDockHeight, dockMargin)
+      client.setLayout({ ball: edgeBall, ballEdge: edge, dock: snappedDock, width: dockWidth })
+      setAnnouncement(t('announce.dockSnapped', { edge: t(EDGE_KEY[edge]) }))
+    }
+
+    const equalizeColumns = (): void => {
+      const latestTree = currentTree()
+      if (latestTree === null) return
+      commitTree(equalizeSplits(latestTree))
+      setAnnouncement(t('announce.splitEqualized'))
+    }
+
+    const resetDockLayout = (): void => {
+      const resetBall = viewportReady ? defaultBall(viewport.width, viewport.height) : { x: BALL_MARGIN, y: BALL_MARGIN }
+      const resetEdge = viewportReady ? nearestBallEdge(resetBall, viewport.width, viewport.height, viewport.controls) : null
+      const ids = snap.panels.map(panel => panel.id)
+      const flatTree = makeSplit('col', ids.map(leaf))
+      setDragHeight(undefined)
+      setDragWidth(undefined)
+      setDockDrag(undefined)
+      client.setLayout({
+        width: DEFAULT_WIDTH,
+        dockHeight: undefined,
+        dock: null,
+        ball: resetBall,
+        ballEdge: resetEdge,
+        heights: {},
+        tree: flatTree,
+      })
+      setTree(flatTree)
+      setAnnouncement(t('announce.layoutReset'))
+    }
+
+    const orderedIds = useMemo(() => leafIds(tree), [tree])
+
+    const cardMenuActions = (panelId: string, title: string, folded: boolean): readonly PanelCardMenuAction[] => {
+      const pos = orderedIds.indexOf(panelId)
+      const prevId = pos > 0 ? orderedIds[pos - 1] : undefined
+      const nextId = pos >= 0 && pos < orderedIds.length - 1 ? orderedIds[pos + 1] : undefined
+      const adjacentId = nextId ?? prevId
+      const savedPanelHeight = client.panelHeight(panelId)
+      const measuredPanelHeight = (): number => {
+        if (savedPanelHeight !== undefined) return savedPanelHeight
+        const frame = rootRef.current?.querySelector<HTMLElement>(`[data-panel-id="${panelId}"] iframe`)
+        const h = frame?.getBoundingClientRect().height
+        return h !== undefined && Number.isFinite(h) && h > 0 ? Math.round(h) : 200
+      }
+      const updatePanelHeight = (next: number | undefined): void => {
+        client.setPanelHeight(panelId, next)
+        setAnnouncement(next === undefined
+          ? t('announce.panelHeightAuto', { title })
+          : t('announce.panelHeight', { title, value: clampPanelHeight(next) }))
+      }
+      return [
+        {
+          id: 'move-up',
+          label: t('card.moveUp'),
+          icon: 'up',
+          disabled: prevId === undefined,
+          run: () => {
+            const latestTree = currentTree()
+            if (latestTree === null || prevId === undefined) return
+            commitTree(dropOnLeaf(latestTree, panelId, prevId, 'top'))
+            setAnnouncement(t('announce.cardMovedUp', { title }))
+          },
+        },
+        {
+          id: 'move-down',
+          label: t('card.moveDown'),
+          icon: 'down',
+          disabled: nextId === undefined,
+          run: () => {
+            const latestTree = currentTree()
+            if (latestTree === null || nextId === undefined) return
+            commitTree(dropOnLeaf(latestTree, panelId, nextId, 'bottom'))
+            setAnnouncement(t('announce.cardMovedDown', { title }))
+          },
+        },
+        {
+          id: 'split-left',
+          label: t('card.splitLeft'),
+          icon: 'left',
+          disabled: adjacentId === undefined,
+          run: () => {
+            const latestTree = currentTree()
+            if (latestTree === null || adjacentId === undefined) return
+            commitTree(dropOnLeaf(latestTree, panelId, adjacentId, 'left'))
+            setAnnouncement(t('announce.cardSplitLeft', { title }))
+          },
+        },
+        {
+          id: 'split-right',
+          label: t('card.splitRight'),
+          icon: 'right',
+          disabled: adjacentId === undefined,
+          run: () => {
+            const latestTree = currentTree()
+            if (latestTree === null || adjacentId === undefined) return
+            commitTree(dropOnLeaf(latestTree, panelId, adjacentId, 'right'))
+            setAnnouncement(t('announce.cardSplitRight', { title }))
+          },
+        },
+        {
+          id: 'swap',
+          label: t('card.swap'),
+          icon: 'swap',
+          disabled: adjacentId === undefined,
+          run: () => {
+            const latestTree = currentTree()
+            if (latestTree === null || adjacentId === undefined) return
+            commitTree(swapLeaves(latestTree, panelId, adjacentId))
+            setAnnouncement(t('announce.cardSwapped', { title }))
+          },
+        },
+        {
+          id: 'move-bottom',
+          label: t('card.moveBottom'),
+          icon: 'bottom',
+          disabled: orderedIds.length < 2,
+          run: () => {
+            const latestTree = currentTree()
+            if (latestTree === null) return
+            commitTree(moveToRoot(latestTree, panelId))
+            setAnnouncement(t('announce.cardMovedBottom', { title }))
+          },
+        },
+        {
+          id: 'taller',
+          label: t('card.taller'),
+          icon: 'taller',
+          disabled: folded || (savedPanelHeight !== undefined && savedPanelHeight >= MAX_PANEL_HEIGHT),
+          run: () => updatePanelHeight(clampPanelHeight(measuredPanelHeight() + PANEL_HEIGHT_STEP)),
+        },
+        {
+          id: 'shorter',
+          label: t('card.shorter'),
+          icon: 'shorter',
+          disabled: folded || (savedPanelHeight !== undefined && savedPanelHeight <= MIN_PANEL_HEIGHT),
+          run: () => updatePanelHeight(clampPanelHeight(measuredPanelHeight() - PANEL_HEIGHT_STEP)),
+        },
+        {
+          id: 'auto-height',
+          label: t('card.autoHeight'),
+          icon: 'auto',
+          disabled: savedPanelHeight === undefined,
+          run: () => updatePanelHeight(undefined),
+        },
+      ]
+    }
+
     const renderNode = (node: LayoutNode, path: readonly number[]): ReactNode => {
       if (node.kind === 'leaf') {
         const view = panelsById.get(node.id)
@@ -835,9 +1118,17 @@ export function createDock(client: PadClient) {
             dragging={drag?.id === view.id}
             dropTarget={drag?.target === view.id}
             dropZone={drag?.target === view.id ? drag.zone : undefined}
+            height={client.panelHeight(view.id)}
+            onHeightChange={next => {
+              client.setPanelHeight(view.id, next)
+              setAnnouncement(next === undefined
+                ? t('announce.panelHeightAuto', { title: view.definition.title })
+                : t('announce.panelHeight', { title: view.definition.title, value: clampPanelHeight(next) }))
+            }}
             onAsk={(text, submit) => { ask(text, submit) }}
             onExpand={() => setFocusedId(view.id)}
             onDragStart={event => startCardDrag(view.id, event)}
+            menuActions={cardMenuActions(view.id, view.definition.title, view.collapsed)}
           />
           </RenderBoundary>
         )
@@ -854,22 +1145,69 @@ export function createDock(client: PadClient) {
           </div>
         )
       }
+      const rowWeights = normalizedWeights(node)
       return (
         <div className="dshpad-split is-row" key={pathKey} style={{ gridTemplateColumns: rowTemplate(node, SPLITTER_W) }}>
-          {node.children.map((child, index) => (
-            <Fragment key={`${pathKey}.${index}`}>
-              {index > 0
-                ? (
-                  <div className="dshpad-splitter" role="separator" aria-orientation="vertical" title={t('dock.split')}
-                    onPointerDown={event => startSplit(path, index - 1, event)} />
-                  )
-                : null}
-              <div className="dshpad-pane">{renderNode(child, [...path, index])}</div>
-            </Fragment>
-          ))}
+          {node.children.map((child, index) => {
+            const boundary = index - 1
+            const pairWeight = boundary >= 0 ? (rowWeights[boundary] ?? 1) + (rowWeights[boundary + 1] ?? 1) : 2
+            const leftPct = boundary >= 0 ? Math.round(((rowWeights[boundary] ?? 1) / pairWeight) * 100) : 50
+            return (
+              <Fragment key={`${pathKey}.${index}`}>
+                {index > 0
+                  ? (
+                    <div
+                      {...resizableSeparatorProps({
+                        className: 'dshpad-splitter',
+                        orientation: 'vertical',
+                        label: t('dock.splitLabel'),
+                        title: t('dock.split'),
+                        value: leftPct,
+                        min: SPLIT_MIN_PCT,
+                        max: SPLIT_MAX_PCT,
+                        valueText: t('separator.percent', { value: leftPct }),
+                        step: SPLIT_PCT_STEP,
+                        largeStep: SPLIT_PCT_LARGE_STEP,
+                        onChange: nextPct => {
+                          const clampedPct = clamp(nextPct, SPLIT_MIN_PCT, SPLIT_MAX_PCT)
+                          const leftWeight = (clampedPct / 100) * pairWeight
+                          const nextWeights = rowWeights.map((w, i) => i === boundary
+                            ? leftWeight
+                            : i === boundary + 1
+                              ? pairWeight - leftWeight
+                              : w)
+                          const latestTree = currentTree()
+                          if (latestTree !== null) commitTree(withWeightsAtPath(latestTree, path, nextWeights))
+                          setAnnouncement(t('announce.splitResized', { value: clampedPct }))
+                        },
+                        onReset: () => {
+                          const latestTree = currentTree()
+                          if (latestTree !== null) commitTree(withWeightsAtPath(latestTree, path, node.children.map(() => 1)))
+                          setAnnouncement(t('announce.splitEqualized'))
+                        },
+                        onPointerDown: event => startSplit(path, boundary, event),
+                        onDoubleClick: () => {
+                          const latestTree = currentTree()
+                          if (latestTree !== null) commitTree(withWeightsAtPath(latestTree, path, node.children.map(() => 1)))
+                          setAnnouncement(t('announce.splitEqualized'))
+                        },
+                      })}
+                    />
+                    )
+                  : null}
+                <div className="dshpad-pane">{renderNode(child, [...path, index])}</div>
+              </Fragment>
+            )
+          })}
         </div>
       )
     }
+
+    const liveRegion = (
+      <div className="dshpad-sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {announcement}
+      </div>
+    )
 
     if (!snap.layout.expanded) {
       return (
@@ -890,6 +1228,7 @@ export function createDock(client: PadClient) {
           </div>
           {starAnchor}
           {ballDrag !== undefined ? <div className="dshpad-drag-shield" aria-hidden="true" /> : null}
+          {liveRegion}
         </div>
       )
     }
@@ -963,16 +1302,100 @@ export function createDock(client: PadClient) {
         // Fall back to inline rendering when react-dom is unavailable.
       }
     }
+    const dockHeightValueText = savedHeight === undefined
+      ? t('separator.autoPx', { value: currentDockHeight })
+      : t('separator.px', { value: currentDockHeight })
+    const runDockMenu = (action: () => void): void => {
+      setLayoutMenuOpen(false)
+      action()
+    }
+    const canEqualize = hasRowSplit(tree)
     return (
       <div className="dshpad-root" data-mode={theme.mode} ref={rootRef}>
         <aside ref={asideRef} className={`dshpad-dock${dockWidth < 160 ? ' is-narrow' : ''}${dockDrag !== undefined ? ' is-moving' : ''}${closing ? ' is-closing' : ''}`}
           style={dockStyle} aria-label={t('dock.title')}>
-          <div className="dshpad-dock-edge is-top" role="separator" aria-orientation="horizontal" title={t('dock.resizeHeight')} onPointerDown={onTopEdgePointerDown}
-            onDoubleClick={() => { setDragHeight(undefined); client.setDockHeight(undefined) }} />
-          <div className="dshpad-resize" title={t('dock.resize')} onPointerDown={onResizePointerDown} />
+          <div
+            {...resizableSeparatorProps({
+              className: 'dshpad-dock-edge is-top',
+              orientation: 'horizontal',
+              label: t('dock.resizeTopLabel'),
+              title: t('dock.resizeHeight'),
+              value: currentDockHeight,
+              min: minTopHeight,
+              max: maxTopHeight,
+              valueText: dockHeightValueText,
+              step: SEPARATOR_PX_STEP,
+              largeStep: SEPARATOR_PX_LARGE_STEP,
+              invertKeys: true,
+              onChange: resizeDockTopHeight,
+              onReset: resetDockHeight,
+              onPointerDown: onTopEdgePointerDown,
+              onDoubleClick: resetDockHeight,
+            })}
+          />
+          <div
+            {...resizableSeparatorProps({
+              className: 'dshpad-resize',
+              orientation: 'vertical',
+              label: t('dock.resizeWidthLabel'),
+              title: t('dock.resize'),
+              value: Math.round(dockWidth),
+              min: minResizeWidth,
+              max: maxResizeWidth,
+              valueText: t('separator.px', { value: Math.round(dockWidth) }),
+              step: SEPARATOR_PX_STEP,
+              largeStep: SEPARATOR_PX_LARGE_STEP,
+              invertKeys: true,
+              onChange: resizeDockWidth,
+              onReset: () => resizeDockWidth(DEFAULT_WIDTH),
+              onPointerDown: onResizePointerDown,
+              onDoubleClick: () => resizeDockWidth(DEFAULT_WIDTH),
+            })}
+          />
           <header className="dshpad-dock-head" title={t('dock.move')} onPointerDown={onHeadPointerDown}>
             <span className="dshpad-grip" aria-hidden="true" />
             <span className="dshpad-spacer" />
+            <div className="dshpad-dock-menu-wrap" ref={layoutMenuRef}>
+              <button type="button" className={`dshpad-icon-btn dshpad-layout-btn${layoutMenuOpen ? ' is-active' : ''}`}
+                title={t('dock.layoutMenu')} aria-label={t('dock.layoutMenu')}
+                aria-haspopup="menu" aria-expanded={layoutMenuOpen}
+                onClick={() => setLayoutMenuOpen(open => !open)}>
+                {Icon.layout}
+              </button>
+              {layoutMenuOpen
+                ? (
+                  <div className="dshpad-menu dshpad-dock-menu" role="menu" aria-label={t('dock.layoutMenu')}>
+                    <div className="dshpad-menu-section" role="presentation">{t('dock.layoutMoveGroup')}</div>
+                    <button type="button" role="menuitem" onClick={() => runDockMenu(() => moveDockBy(-DOCK_MOVE_STEP, 0))}>{t('dock.moveLeft')}</button>
+                    <button type="button" role="menuitem" onClick={() => runDockMenu(() => moveDockBy(DOCK_MOVE_STEP, 0))}>{t('dock.moveRight')}</button>
+                    <button type="button" role="menuitem" onClick={() => runDockMenu(() => moveDockBy(0, -DOCK_MOVE_STEP))}>{t('dock.moveUp')}</button>
+                    <button type="button" role="menuitem" onClick={() => runDockMenu(() => moveDockBy(0, DOCK_MOVE_STEP))}>{t('dock.moveDown')}</button>
+                    <hr />
+                    <div className="dshpad-menu-section" role="presentation">{t('dock.layoutSnapGroup')}</div>
+                    <button type="button" role="menuitem" onClick={() => runDockMenu(() => snapDockToEdge('left'))}>{t('dock.snapLeft')}</button>
+                    <button type="button" role="menuitem" onClick={() => runDockMenu(() => snapDockToEdge('right'))}>{t('dock.snapRight')}</button>
+                    <button type="button" role="menuitem" onClick={() => runDockMenu(() => snapDockToEdge('top'))}>{t('dock.snapTop')}</button>
+                    <button type="button" role="menuitem" onClick={() => runDockMenu(() => snapDockToEdge('bottom'))}>{t('dock.snapBottom')}</button>
+                    <hr />
+                    <div className="dshpad-menu-section" role="presentation">{t('dock.layoutSizeGroup')}</div>
+                    <button type="button" role="menuitem" disabled={Math.round(dockWidth) >= maxResizeWidth}
+                      onClick={() => runDockMenu(() => resizeDockWidth(dockWidth + DOCK_SIZE_STEP))}>{t('dock.wider')}</button>
+                    <button type="button" role="menuitem" disabled={Math.round(dockWidth) <= minResizeWidth}
+                      onClick={() => runDockMenu(() => resizeDockWidth(dockWidth - DOCK_SIZE_STEP))}>{t('dock.narrower')}</button>
+                    <button type="button" role="menuitem" disabled={currentDockHeight >= maxBottomHeight}
+                      onClick={() => runDockMenu(() => resizeDockBottomHeight(currentDockHeight + DOCK_SIZE_STEP))}>{t('dock.taller')}</button>
+                    <button type="button" role="menuitem" disabled={currentDockHeight <= minBottomHeight}
+                      onClick={() => runDockMenu(() => resizeDockBottomHeight(currentDockHeight - DOCK_SIZE_STEP))}>{t('dock.shorter')}</button>
+                    <button type="button" role="menuitem" disabled={savedHeight === undefined}
+                      onClick={() => runDockMenu(resetDockHeight)}>{t('dock.autoHeight')}</button>
+                    <hr />
+                    <button type="button" role="menuitem" disabled={!canEqualize}
+                      onClick={() => runDockMenu(equalizeColumns)}>{t('dock.equalize')}</button>
+                    <button type="button" role="menuitem" onClick={() => runDockMenu(resetDockLayout)}>{t('dock.resetLayout')}</button>
+                  </div>
+                  )
+                : null}
+            </div>
             <button type="button" className="dshpad-icon-btn" title={t('dock.newPanel')} aria-label={t('dock.newPanel')}
               onClick={() => { ask(t('new.prefix'), false, true) }}>{Icon.plus}</button>
             <button type="button" className="dshpad-icon-btn" title={t('dock.refreshAll')} aria-label={t('dock.refreshAll')}
@@ -1065,8 +1488,24 @@ export function createDock(client: PadClient) {
                 )}
           </div>
 
-          <div className="dshpad-dock-foot" role="separator" aria-orientation="horizontal" title={t('dock.resizeHeight')} onPointerDown={onBottomEdgePointerDown}
-            onDoubleClick={() => { setDragHeight(undefined); client.setDockHeight(undefined) }} />
+          <div
+            {...resizableSeparatorProps({
+              className: 'dshpad-dock-foot',
+              orientation: 'horizontal',
+              label: t('dock.resizeBottomLabel'),
+              title: t('dock.resizeHeight'),
+              value: currentDockHeight,
+              min: minBottomHeight,
+              max: maxBottomHeight,
+              valueText: dockHeightValueText,
+              step: SEPARATOR_PX_STEP,
+              largeStep: SEPARATOR_PX_LARGE_STEP,
+              onChange: resizeDockBottomHeight,
+              onReset: resetDockHeight,
+              onPointerDown: onBottomEdgePointerDown,
+              onDoubleClick: resetDockHeight,
+            })}
+          />
         </aside>
 
         {ballTransition === undefined
@@ -1098,6 +1537,7 @@ export function createDock(client: PadClient) {
           : null}
 
         {portalFocus}
+        {liveRegion}
       </div>
     )
   }
