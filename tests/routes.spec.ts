@@ -343,4 +343,64 @@ describe('SSE subscription lifetime', () => {
     expect(String(kept.at(-1)?.value).startsWith('9:')).toBe(true)
     await reader.cancel()
   })
+
+  it('coalesces patches per source and agent independently without losing distinct sources', async () => {
+    vi.useFakeTimers()
+    const { routes, hub } = await setup()
+    let subscriber!: Subscriber
+    vi.spyOn(hub, 'subscribe').mockImplementation(next => {
+      subscriber = next
+      next.send({ type: 'panels', panels: [] })
+      return () => {}
+    })
+    const response = await routes.get(ROUTES.stream)!(new Request('http://local' + ROUTES.stream))
+    const reading = (value: Json) => ({ ok: true, value, at: '2026-10-31T00:00:00Z' })
+    subscriber.send({ type: 'data', panelId: 'p_a', patch: true, data: { sources: { fast: reading('fast-1') } } })
+    subscriber.send({ type: 'data', panelId: 'p_a', patch: true, data: { sources: { slow: reading('slow-1') } } })
+    subscriber.send({ type: 'data', panelId: 'p_a', patch: true, data: { sources: { fast: reading('fast-2') } } })
+    subscriber.send({ type: 'data', panelId: 'p_a', patch: true, data: { sources: {}, agent: { value: 'agent-1', at: '2026-10-31T00:00:01Z' } } })
+    subscriber.send({ type: 'data', panelId: 'p_a', patch: true, data: { sources: {}, agent: { value: 'agent-2', at: '2026-10-31T00:00:02Z' } } })
+    const reader = response.body!.getReader()
+    const decoder = new TextDecoder()
+    const frames: string[] = []
+    for (let i = 0; i < 5; i += 1) frames.push(decoder.decode((await reader.read()).value))
+    expect(frames[0]).toContain('retry:')
+    expect(frames[1]).toContain('"panels"')
+    expect(frames[2]).toContain('"slow-1"')
+    expect(frames[3]).toContain('"fast-2"')
+    expect(frames[3]).not.toContain('"fast-1"')
+    expect(frames[4]).toContain('"agent-2"')
+    expect(frames[4]).not.toContain('"agent-1"')
+    await reader.cancel()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('evicts all queued patches for a panel when a full data event arrives without affecting other panels', async () => {
+    vi.useFakeTimers()
+    const { routes, hub } = await setup()
+    let subscriber!: Subscriber
+    vi.spyOn(hub, 'subscribe').mockImplementation(next => {
+      subscriber = next
+      next.send({ type: 'panels', panels: [] })
+      return () => {}
+    })
+    const response = await routes.get(ROUTES.stream)!(new Request('http://local' + ROUTES.stream))
+    const reading = (value: Json) => ({ ok: true, value, at: '2026-10-31T00:00:00Z' })
+    subscriber.send({ type: 'data', panelId: 'p_a', patch: true, data: { sources: { s1: reading('stale-a1') } } })
+    subscriber.send({ type: 'data', panelId: 'p_b', patch: true, data: { sources: { s1: reading('keep-b1') } } })
+    subscriber.send({ type: 'data', panelId: 'p_a', patch: true, data: { sources: {}, agent: { value: 'stale-agent', at: '2026-10-31T00:00:01Z' } } })
+    subscriber.send({ type: 'data', panelId: 'p_a', data: { sources: { s1: reading('full-a') }, agent: null } })
+    const reader = response.body!.getReader()
+    const decoder = new TextDecoder()
+    const frames: string[] = []
+    for (let i = 0; i < 4; i += 1) frames.push(decoder.decode((await reader.read()).value))
+    expect(frames[0]).toContain('retry:')
+    expect(frames[1]).toContain('"panels"')
+    expect(frames[2]).toContain('"keep-b1"')
+    expect(frames[3]).toContain('"full-a"')
+    expect(frames.join('\n')).not.toContain('stale-a1')
+    expect(frames.join('\n')).not.toContain('stale-agent')
+    await reader.cancel()
+    expect(vi.getTimerCount()).toBe(0)
+  })
 })

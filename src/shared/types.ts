@@ -109,6 +109,12 @@ export interface PanelData {
   readonly agent: { readonly value: Json, readonly at: string } | null
 }
 
+/** Incremental update carrying only changed source readings and/or agent data. */
+export interface PanelDataPatch {
+  readonly sources: Readonly<Record<string, SourceReading>>
+  readonly agent?: { readonly value: Json, readonly at: string } | null
+}
+
 /** One point of a source's recent history, oldest first. */
 export interface ReadingPoint {
   readonly value: Json
@@ -200,7 +206,8 @@ export interface PadUpdateResponse {
 /** Server-sent events on `/api/dsh-pad.stream`. */
 export type StreamEvent =
   | { readonly type: 'panels', readonly panels: readonly PanelView[] }
-  | { readonly type: 'data', readonly panelId: string, readonly data: PanelData }
+  | { readonly type: 'data', readonly panelId: string, readonly patch?: false, readonly data: PanelData }
+  | { readonly type: 'data', readonly panelId: string, readonly patch: true, readonly data: PanelDataPatch }
 
 /** POST bodies on `/api/dsh-pad.action`. */
 export type PanelAction =
