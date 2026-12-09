@@ -24,7 +24,8 @@ const MAX_HTTP_REDIRECTS = 10
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
 // Custom headers and request bodies may hold credentials even without env refs.
 const PUBLIC_REDIRECT_HEADERS = new Set(['accept', 'accept-language', 'content-type', 'user-agent'])
-const SENSITIVE_ENV_KEY = /^(?:DSHD?_|DEEPSEEK_|OPENAI_|ANTHROPIC_|AWS_SECRET|GH_TOKEN$|GITHUB_TOKEN$|NPM_TOKEN$)|_(?:API_KEY$|SECRET|TOKEN|PASSWORD|PRIVATE_KEY)/i
+const SENSITIVE_ENV_KEY =
+  /^(?:DSHD?_|DEEPSEEK_|OPENAI_|ANTHROPIC_)|(?:^|_)(?:API_KEY|SECRET|TOKEN|AUTHTOKEN|PASSWORD|PASSWD|PASSPHRASE|PRIVATE_KEY|CREDENTIAL|AWS_ACCESS_KEY_ID|AWS_SESSION_TOKEN|GOOGLE_APPLICATION_CREDENTIALS|DATABASE_URL|POSTGRES(?:QL)?_URL|REDIS_URL|MONGO(?:DB)?_UR[IL]|CONNECTION_STRING|DSN(?:_|$))/i
 
 /** Strip host/harness internal variables and common credential env keys before spawning a shell command. */
 export function sanitizedCommandEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
