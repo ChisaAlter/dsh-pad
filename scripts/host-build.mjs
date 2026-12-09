@@ -9,15 +9,16 @@ import { build } from 'esbuild'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 
-/** @param {{ bodySource?: string, write?: boolean, logLevel?: string }} [options] */
+/** @param {{ bodySource?: string, write?: boolean, logLevel?: string, dev?: boolean }} [options] */
 export async function buildHost(options = {}) {
+  const dev = Boolean(options.dev)
   const body = await build({
     absWorkingDir: root,
     ...(options.bodySource === undefined
       ? { entryPoints: ['src/index.ts'] }
       : { stdin: { contents: options.bodySource, resolveDir: root, sourcefile: 'src/test-host-body.ts', loader: 'ts' } }),
     outfile: 'lib/body.cjs', bundle: true, write: false, format: 'cjs', platform: 'node', target: 'node22',
-    sourcemap: 'inline', external: ['@deepseek-ai/*'],
+    sourcemap: dev ? 'inline' : false, minify: !dev, external: ['@deepseek-ai/*'],
     define: { 'import.meta.url': '__dshPadModuleUrl' }, logLevel: 'silent',
   })
   const bodySource = body.outputFiles[0].text
