@@ -97,7 +97,7 @@ export const PANEL_KIT_CSS = `
 .pad-chip.is-warn{color:var(--pad-warn)}
 .pad-chip.is-danger{color:var(--pad-danger)}
 
-.pad-action{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 9px;border:1px solid var(--pad-border);border-radius:999px;background:transparent;color:var(--pad-fg-2);font:inherit;font-size:11.5px;cursor:pointer}
+.pad-action{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:24px;min-width:24px;padding:0 9px;border:1px solid var(--pad-border);border-radius:999px;background:transparent;color:var(--pad-fg-2);font:inherit;font-size:11.5px;cursor:pointer}
 .pad-action:hover{background:var(--pad-bg-2);color:var(--pad-fg)}
 .pad-action:focus-visible{outline:2px solid var(--pad-accent);outline-offset:2px}
 .pad-action[disabled]{opacity:.45;cursor:progress}

@@ -44,6 +44,15 @@ describe('panel kit stylesheet', () => {
   it('has a reduced-motion fallback for everything that animates', () => {
     expect(PANEL_KIT_CSS).toContain('@media (prefers-reduced-motion:reduce)')
   })
+
+  it('enforces a 24px minimum pointer target on .pad-action buttons', () => {
+    const rule = PANEL_KIT_CSS.match(/\.pad-action\{([^}]+)\}/)?.[1]
+    expect(rule).toBeDefined()
+    expect(rule).toContain('min-height:24px')
+    expect(rule).toContain('min-width:24px')
+    expect(rule).toContain('justify-content:center')
+    expect(rule).not.toContain('height:22px')
+  })
 })
 
 describe('dsh.ui helpers', () => {

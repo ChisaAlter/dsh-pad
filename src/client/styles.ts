@@ -87,6 +87,11 @@ export const DOCK_CSS = `
 .dshpad-resize{position:absolute;left:-3px;top:16px;bottom:16px;width:7px;cursor:ew-resize;touch-action:none;z-index:2}
 .dshpad-resize::after{content:"";position:absolute;left:3px;top:50%;width:2px;height:36px;margin-top:-18px;border-radius:1px;background:var(--dshpad-border);opacity:0;transition:opacity .15s}
 .dshpad-resize:hover::after,.dshpad-resize:active::after{opacity:1}
+.dshpad-resize::before,.dshpad-dock-edge::before,.dshpad-splitter::before{content:"";position:absolute;inset:0;background:transparent}
+.dshpad-resize::before,.dshpad-splitter::before{left:50%;right:auto;width:24px;transform:translateX(-50%)}
+.dshpad-dock-edge::before{top:50%;bottom:auto;height:24px;transform:translateY(-50%)}
+.dshpad-dock.is-narrow .dshpad-resize::before{left:3px;transform:none}
+.dshpad-dock.is-narrow .dshpad-dock-edge::before{top:0;transform:none}
 
 .dshpad-dock-head{display:flex;align-items:center;gap:2px;height:32px;padding:0 42px 0 4px;flex:none;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}
 .dshpad-dock.is-moving .dshpad-dock-head{cursor:grabbing}
@@ -97,7 +102,7 @@ export const DOCK_CSS = `
 .dshpad-dock-edge.is-top{top:0}
 .dshpad-dock-edge::after{content:"";position:absolute;left:0;right:0;top:50%;height:2px;margin-top:-1px;border-radius:1px;background:var(--dshpad-border);opacity:0;transition:opacity .15s}
 .dshpad-dock-edge:hover::after{opacity:.9}
-.dshpad-dock-foot{flex:none;height:14px;display:grid;place-items:center;cursor:ns-resize;touch-action:none;user-select:none}
+.dshpad-dock-foot{flex:none;min-height:24px;height:24px;display:grid;place-items:center;cursor:ns-resize;touch-action:none;user-select:none}
 .dshpad-dock-foot::after{content:"";width:36px;height:3px;border-radius:2px;background:var(--dshpad-border);opacity:.75;transition:opacity .15s,background-color .15s}
 .dshpad-dock-foot:hover::after{opacity:1;background:var(--dshpad-fg-3)}
 .dshpad-spacer{flex:1}
@@ -108,8 +113,8 @@ export const DOCK_CSS = `
 .dshpad-update{flex:none;margin:0 6px 5px;padding:8px 9px;border-radius:11px;background-color:var(--dshpad-surface);background-image:linear-gradient(var(--dshpad-card-tint),var(--dshpad-card-tint));
   box-shadow:inset 0 0 0 .5px var(--dshpad-border);font-size:12px}
 .dshpad-update-head{display:flex;align-items:center;justify-content:space-between;gap:6px}
-.dshpad-update-close{display:grid;place-items:center;width:22px;height:22px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--dshpad-fg-3);cursor:pointer}
-.dshpad-update-close:hover{background:var(--dshpad-hover);color:var(--dshpad-fg)}
+.dshpad-update-close,.dshpad-models-close{display:grid;place-items:center;min-width:24px;min-height:24px;width:24px;height:24px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--dshpad-fg-3);cursor:pointer}
+.dshpad-update-close:hover,.dshpad-models-close:hover{background:var(--dshpad-hover);color:var(--dshpad-fg)}
 .dshpad-update-text{margin:5px 0 0;color:var(--dshpad-fg-2);line-height:1.45}
 .dshpad-update-text.is-error{color:var(--dshpad-danger)}
 .dshpad-update-text.is-ok{color:var(--dsw-alias-state-success-primary,#16a34a)}
@@ -133,8 +138,8 @@ export const DOCK_CSS = `
 .dshpad-pane>.dshpad-card{width:100%}
 .dshpad-root-drop{display:grid;place-items:center;min-height:58px;margin-top:2px;border:1.5px dashed color-mix(in srgb,var(--dshpad-accent) 55%, transparent);border-radius:12px;background:color-mix(in srgb,var(--dshpad-accent) 8%, transparent);color:var(--dshpad-accent);font-size:12px;pointer-events:none}
 .dshpad-splitter{position:relative;min-height:24px;cursor:col-resize;touch-action:none;z-index:1;border-radius:3px;background:transparent}
-.dshpad-splitter::before{content:"";position:absolute;top:0;bottom:0;left:50%;width:1px;transform:translateX(-50%);border-radius:1px;background:var(--dshpad-fg-3);opacity:.42;transition:background-color .15s,opacity .15s}
-.dshpad-splitter:hover::before,.dshpad-splitter:active::before{background:var(--dshpad-fg-3);opacity:.68}
+.dshpad-splitter::after{content:"";position:absolute;top:0;bottom:0;left:50%;width:1px;transform:translateX(-50%);border-radius:1px;background:var(--dshpad-fg-3);opacity:.42;transition:background-color .15s,opacity .15s}
+.dshpad-splitter:hover::after,.dshpad-splitter:active::after{background:var(--dshpad-fg-3);opacity:.68}
 
 .dshpad-card{position:relative;min-width:0;border-radius:12px;background-color:var(--dshpad-surface);background-image:linear-gradient(var(--dshpad-card-tint),var(--dshpad-card-tint));box-shadow:inset 0 0 0 .5px var(--dsw-alias-settings-card-stroke,var(--dshpad-border));animation:dshpad-fade .24s ease-out}
 .dshpad-card.is-dragging{opacity:.45}
@@ -148,7 +153,7 @@ export const DOCK_CSS = `
 .dshpad-card.is-fresh{animation:dshpad-flash 2.4s ease-out}
 .dshpad-card-head{display:flex;align-items:center;gap:2px;height:38px;padding:0 3px;cursor:grab;touch-action:none}
 .dshpad-card-head button{cursor:pointer}
-.dshpad-card-grip{flex:none;display:grid;place-items:center;width:14px;height:28px;color:var(--dshpad-fg-3);opacity:.55;cursor:grab;touch-action:none;border-radius:5px}
+.dshpad-card-grip{flex:none;display:grid;place-items:center;min-width:24px;width:24px;height:28px;color:var(--dshpad-fg-3);opacity:.55;cursor:grab;touch-action:none;border-radius:5px}
 .dshpad-card-grip:hover{opacity:1;background:var(--dshpad-hover)}
 .dshpad-card-grip:active{cursor:grabbing}
 .dshpad-card-grip svg{width:12px;height:12px;fill:currentColor;stroke:none}
@@ -162,7 +167,7 @@ export const DOCK_CSS = `
 .dshpad-card-meta{flex:none;max-width:38%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dshpad-fg-3);font-size:11px;font-variant-numeric:tabular-nums}
 .dshpad-card-meta.is-alert{color:var(--dshpad-warn)}
 .dshpad-card-actions{position:relative;flex:none;display:flex}
-.dshpad-more{display:grid;place-items:center;width:24px;height:24px;padding:0;border:0;border-radius:8px;background:transparent;color:var(--dshpad-fg-2)!important;cursor:pointer;transition:background-color .15s,color .15s}
+.dshpad-more{display:grid;place-items:center;min-width:24px;min-height:24px;width:24px;height:24px;padding:0;border:0;border-radius:8px;background:transparent;color:var(--dshpad-fg-2)!important;cursor:pointer;transition:background-color .15s,color .15s}
 .dshpad-more:hover{background:transparent;color:var(--dshpad-fg)!important}
 .dshpad-more svg{width:14px;height:14px}
 .dshpad-card-body{padding:0 6px 5px}
@@ -191,8 +196,8 @@ export const DOCK_CSS = `
 .dshpad-menu-value{margin-left:auto;max-width:86px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dshpad-fg-3);font-size:11px}
 .dshpad-models{margin:0 6px 5px;padding:6px 7px;border-radius:9px;background:var(--dshpad-hover);box-shadow:inset 0 0 0 .5px var(--dshpad-border);animation:dshpad-pop .14s ease-out}
 .dshpad-models-head{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px;font-size:12px;font-weight:600}
-.dshpad-models-close{display:grid;place-items:center;width:22px;height:22px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--dshpad-fg-3)!important;font-size:16px;line-height:1;cursor:pointer}
-.dshpad-models-close:hover{background:var(--dshpad-hover);color:var(--dshpad-fg)!important}
+.dshpad-models-close{color:var(--dshpad-fg-3)!important;font-size:16px;line-height:1}
+.dshpad-models-close:hover{color:var(--dshpad-fg)!important}
 .dshpad-models-list{display:flex;flex-direction:column;gap:1px;max-height:220px;overflow-y:auto;scrollbar-gutter:stable}
 .dshpad-model-group{margin-top:4px}
 .dshpad-model-provider{margin:2px 5px;color:var(--dshpad-fg-3);font-size:10px;letter-spacing:.03em}
@@ -212,7 +217,7 @@ export const DOCK_CSS = `
 .dshpad-frame{display:block;width:100%;border:0;background:var(--dshpad-surface);transform:translateZ(0);transition:height .2s var(--dshpad-ease)}
 .dshpad-frame.is-resizing{transition:none}
 .dshpad-frame-stopped{padding:10px;border-radius:8px;background:var(--dsw-alias-state-error-tertiary,rgba(229,72,77,.1));color:var(--dshpad-danger);font-size:12px;line-height:1.45;overflow-wrap:anywhere}
-.dshpad-frame-handle{height:10px;margin-top:2px;display:flex;align-items:center;justify-content:center;cursor:ns-resize;touch-action:none}
+.dshpad-frame-handle{min-height:24px;height:24px;margin-top:2px;display:flex;align-items:center;justify-content:center;cursor:ns-resize;touch-action:none}
 .dshpad-frame-handle::after{content:"";width:28px;height:3px;border-radius:2px;background:var(--dshpad-border);opacity:.7;transition:opacity .15s,background-color .15s}
 .dshpad-frame-handle:hover::after{opacity:1;background:var(--dshpad-fg-3)}
 

@@ -281,6 +281,43 @@ describe('Dock gesture wiring', () => {
     expect(DOCK_CSS).not.toContain('.dshpad-collapse.is-attached')
   })
 
+  it('enforces 24px minimum targets and ::before hit areas on close buttons, card grip, and resize handles', () => {
+    // Shared dialog close buttons rule (update + models)
+    const closeRule = DOCK_CSS.match(/\.dshpad-update-close,\.dshpad-models-close\{([^}]+)\}/)?.[1]
+    expect(closeRule).toBeDefined()
+    expect(closeRule).toContain('min-width:24px')
+    expect(closeRule).toContain('min-height:24px')
+    expect(closeRule).toContain('width:24px')
+    expect(closeRule).toContain('height:24px')
+    expect(DOCK_CSS).not.toMatch(/\.dshpad-(?:update|models)-close\{[^}]*(?:width|height):22px/)
+
+    // Card header grip and adjacent more button
+    const gripRule = DOCK_CSS.match(/\.dshpad-card-grip\{([^}]+)\}/)?.[1]
+    expect(gripRule).toContain('min-width:24px')
+    expect(gripRule).toContain('width:24px')
+    expect(gripRule).toContain('height:28px')
+    const moreRule = DOCK_CSS.match(/\.dshpad-more\{([^}]+)\}/)?.[1]
+    expect(moreRule).toContain('min-width:24px')
+    expect(moreRule).toContain('min-height:24px')
+
+    // Vertical resize handles
+    const footRule = DOCK_CSS.match(/\.dshpad-dock-foot\{([^}]+)\}/)?.[1]
+    expect(footRule).toContain('min-height:24px')
+    const frameHandleRule = DOCK_CSS.match(/\.dshpad-frame-handle\{([^}]+)\}/)?.[1]
+    expect(frameHandleRule).toContain('min-height:24px')
+
+    // Splitter visual divider moved to ::after and shared ::before hit areas on tight handles
+    expect(DOCK_CSS).toContain('.dshpad-splitter::after{')
+    expect(DOCK_CSS).toContain('.dshpad-splitter:hover::after,.dshpad-splitter:active::after{')
+    expect(DOCK_CSS).toMatch(/\.dshpad-resize::before,\.dshpad-dock-edge::before,\.dshpad-splitter::before\{[^}]*position:absolute/)
+    expect(DOCK_CSS).toMatch(/\.dshpad-resize::before,\.dshpad-splitter::before\{[^}]*width:24px/)
+    expect(DOCK_CSS).toMatch(/\.dshpad-dock-edge::before\{[^}]*height:24px/)
+
+    // Narrow dock inward anchoring inside overflow:clip
+    expect(DOCK_CSS).toMatch(/\.dshpad-dock\.is-narrow \.dshpad-resize::before\{[^}]*left:3px/)
+    expect(DOCK_CSS).toMatch(/\.dshpad-dock\.is-narrow \.dshpad-dock-edge::before\{[^}]*top:0/)
+  })
+
   it('restores an edge-attached ball on expand -> collapse without dragging, and collapses in place after drag', () => {
     for (const [edge, ball] of [['left', { x: 1, y: 300 }], ['right', { x: 1411, y: 300 }]] as const) {
       const env = setup(false)
