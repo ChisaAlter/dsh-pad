@@ -34,22 +34,71 @@ function defaultOf(ctx: Context): PanelModelSelection | null {
   }
 }
 
-/**
- * Build the model picker catalog from the running LLM registry.
- * @param ctx - Host context.
- * @returns the deployment default plus non-empty provider groups.
- */
-export async function modelCatalog(ctx: Context): Promise<PanelModelCatalog> {
-  const fallback = defaultOf(ctx)
-  const llm = llmOf(ctx)
-  if (llm === undefined) return { default: fallback, providers: [] }
+const CATALOG_TTL_MS = 30_000
+const MODEL_INFO_CONCURRENCY = 8
+
+interface CatalogCacheEntry {
+  readonly llm: LlmService
+  providers?: readonly PanelModelProvider[]
+  expiresAt: number
+  inFlight?: Promise<readonly PanelModelProvider[]>
+}
+
+const catalogCache = new WeakMap<Context, CatalogCacheEntry>()
+
+function createLimiter(limit: number): <T>(fn: () => Promise<T>) => Promise<T> {
+  let active = 0
+  const queue: (() => void)[] = []
+  let head = 0
+  const next = (): void => {
+    if (active >= limit || head >= queue.length) return
+    const run = queue[head]
+    head += 1
+    if (head === queue.length) {
+      queue.length = 0
+      head = 0
+    }
+    if (run === undefined) return
+    active += 1
+    run()
+  }
+  return <T>(fn: () => Promise<T>): Promise<T> => new Promise<T>((resolve, reject) => {
+    queue.push(() => {
+      let promise: Promise<T>
+      try {
+        promise = fn()
+      } catch (error) {
+        active -= 1
+        next()
+        reject(error)
+        return
+      }
+      promise.then(
+        value => {
+          active -= 1
+          next()
+          resolve(value)
+        },
+        error => {
+          active -= 1
+          next()
+          reject(error)
+        },
+      )
+    })
+    next()
+  })
+}
+
+async function loadProviders(llm: LlmService): Promise<readonly PanelModelProvider[]> {
+  const limit = createLimiter(MODEL_INFO_CONCURRENCY)
   const providers = await Promise.all(llm.listProviders().map(async (provider): Promise<PanelModelProvider | undefined> => {
     try {
       const models = await llm.listModels(provider.id)
       const options = await Promise.all(models.map(async model => {
         let reasoning: { readonly efforts: readonly { readonly id: string, readonly name: string }[], readonly defaultEffort?: string } | undefined
         try {
-          reasoning = (await llm.resolveModelInfo(provider.id, model.id)).reasoning
+          reasoning = (await limit(() => llm.resolveModelInfo(provider.id, model.id))).reasoning
         } catch {
           // Reasoning metadata is optional; the model itself is still selectable.
         }
@@ -70,9 +119,46 @@ export async function modelCatalog(ctx: Context): Promise<PanelModelCatalog> {
       return undefined
     }
   }))
-  return {
-    default: fallback,
-    providers: providers.filter((provider): provider is PanelModelProvider => provider !== undefined),
+  return providers.filter((provider): provider is PanelModelProvider => provider !== undefined)
+}
+
+/**
+ * Build the model picker catalog from the running LLM registry.
+ * @param ctx - Host context.
+ * @returns the deployment default plus non-empty provider groups.
+ */
+export async function modelCatalog(ctx: Context): Promise<PanelModelCatalog> {
+  const fallback = defaultOf(ctx)
+  const llm = llmOf(ctx)
+  if (llm === undefined) {
+    catalogCache.delete(ctx)
+    return { default: fallback, providers: [] }
+  }
+  const existing = catalogCache.get(ctx)
+  if (existing !== undefined && existing.llm === llm) {
+    if (existing.providers !== undefined && Date.now() < existing.expiresAt) {
+      return { default: fallback, providers: existing.providers }
+    }
+    if (existing.inFlight !== undefined) {
+      const providers = await existing.inFlight
+      return { default: fallback, providers }
+    }
+  }
+  const entry: CatalogCacheEntry = { llm, expiresAt: 0 }
+  catalogCache.set(ctx, entry)
+  const load = loadProviders(llm)
+  entry.inFlight = load
+  try {
+    const providers = await load
+    if (catalogCache.get(ctx) === entry) {
+      entry.providers = providers
+      entry.expiresAt = Date.now() + CATALOG_TTL_MS
+    }
+    return { default: fallback, providers }
+  } finally {
+    if (entry.inFlight === load) {
+      entry.inFlight = undefined
+    }
   }
 }
 
