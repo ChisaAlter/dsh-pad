@@ -382,4 +382,138 @@ describe('pad_* tools', () => {
       else Reflect.set(globalThis, secretsSym, savedSecrets)
     }
   })
+
+  it('gates agent panel creation and edits behind Harness approval while skipping benign updates', async () => {
+    const request = vi.fn(async (_req: { toolName: string, reason: string }): Promise<'allowed-once' | 'rejected' | 'cancelled' | 'unavailable'> => 'rejected')
+    const { call, store, hub } = await setup({ approval: { request } }, { execExtra: { agent: { id: 's_1' } } })
+    const agentPanel = {
+      title: 'Inert Agent Panel',
+      html: '<div class="pad-metric"><span class="pad-label">Status</span><span class="pad-metric-value">OK</span></div>',
+      sources: [],
+      agent: { instruction: 'Inert marker', everyMinutes: 15 },
+    }
+    try {
+      // 1. pad_create with an agent block must invoke approval.request and fail closed when rejected.
+      await expect(call('pad_create', agentPanel)).rejects.toThrow(/用户拒绝/)
+      expect(store.list()).toHaveLength(0)
+      expect(request).toHaveBeenCalledTimes(1)
+      const firstCall = request.mock.calls[0]?.[0]
+      expect(firstCall?.toolName).toBe('pad_create')
+      expect(firstCall?.reason).toContain('Inert marker')
+      expect(firstCall?.reason).toContain('15')
+
+      // 2. Allowed pad_create succeeds.
+      request.mockResolvedValueOnce('allowed-once')
+      expect(await call('pad_create', agentPanel)).toMatch(/已创建面板/)
+      expect(store.list()).toHaveLength(1)
+      const id = store.list()[0]!.id
+      expect(request).toHaveBeenCalledTimes(2)
+
+      // 3. Benign updates (data, title, css, identical agent) must not re-prompt.
+      expect(await call('pad_update', { id, data: { status: 'OK' } })).toMatch(/已更新面板/)
+      expect(await call('pad_update', { id, title: 'Renamed Agent Panel', css: '.pad-metric{margin:0}' })).toMatch(/已更新面板/)
+      expect(await call('pad_update', { id, agent: { instruction: 'Inert marker', everyMinutes: 15 } })).toMatch(/已更新面板/)
+      expect(request).toHaveBeenCalledTimes(2)
+
+      // 4. Changing agent instruction or interval must prompt and fail closed on rejection.
+      request.mockResolvedValueOnce('rejected')
+      await expect(call('pad_update', { id, agent: { instruction: 'Updated marker', everyMinutes: 30 } })).rejects.toThrow(/用户拒绝/)
+      expect(store.get(id).definition.agent).toEqual({ instruction: 'Inert marker', everyMinutes: 15 })
+      expect(request).toHaveBeenCalledTimes(3)
+      const updateCall = request.mock.calls[2]?.[0]
+      expect(updateCall?.toolName).toBe('pad_update')
+      expect(updateCall?.reason).toContain('Updated marker')
+      expect(updateCall?.reason).toContain('30')
+
+      request.mockResolvedValueOnce('allowed-once')
+      expect(await call('pad_update', { id, agent: { instruction: 'Updated marker', everyMinutes: 30 } })).toMatch(/已更新面板/)
+      expect(store.get(id).definition.agent).toEqual({ instruction: 'Updated marker', everyMinutes: 30 })
+      expect(request).toHaveBeenCalledTimes(4)
+
+      // 5. Removing agent (agent: null) must not re-prompt.
+      expect(await call('pad_update', { id, agent: null })).toMatch(/已更新面板/)
+      expect(store.get(id).definition.agent).toBeNull()
+      expect(request).toHaveBeenCalledTimes(4)
+
+      // 6. Re-adding agent to a panel without agent must prompt and fail closed on rejection.
+      request.mockResolvedValueOnce('rejected')
+      await expect(call('pad_update', { id, agent: { instruction: 'Re-enabled', everyMinutes: 20 } })).rejects.toThrow(/用户拒绝/)
+      expect(store.get(id).definition.agent).toBeNull()
+      expect(request).toHaveBeenCalledTimes(5)
+    } finally {
+      hub.dispose()
+    }
+  })
+
+  it('gates agent panels through Whale Isle /desktop/confirm with instruction and interval details', async () => {
+    const seen: Array<{ auth?: string, body: Record<string, unknown> }> = []
+    let allow = false
+    const server = createServer(async (req, res) => {
+      const parts: Buffer[] = []
+      for await (const part of req) parts.push(part as Buffer)
+      seen.push({
+        auth: req.headers.authorization,
+        body: JSON.parse(Buffer.concat(parts).toString('utf8')) as Record<string, unknown>,
+      })
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ ok: allow }))
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    const secretsSym = Symbol.for('whaleisle.internalSecrets')
+    const savedUrl = process.env['DSH_DESKTOP_INSTALL_URL']
+    const savedSecrets = Reflect.get(globalThis, secretsSym)
+    process.env['DSH_DESKTOP_INSTALL_URL'] = baseUrl
+    Reflect.set(globalThis, secretsSym, {
+      get: (name: string) => (name === 'DSH_DESKTOP_INSTALL_TOKEN' ? 'desktop-agent-tok' : undefined),
+    })
+
+    const { call, store, hub } = await setup({}, { autoApprove: true })
+    const agentPanel = {
+      title: 'Desktop Agent Panel',
+      html: '<div class="pad-metric"><span class="pad-label">Price</span><span class="pad-metric-value">100</span></div>',
+      sources: [],
+      agent: { instruction: 'Fetch latest gold price', everyMinutes: 30 },
+    }
+    try {
+      await expect(call('pad_create', agentPanel)).rejects.toThrow(/用户拒绝/)
+      expect(store.list()).toHaveLength(0)
+      expect(seen).toHaveLength(1)
+      expect(seen[0]?.body).toMatchObject({
+        tool: 'pad_create',
+        action: 'agent-refresh',
+        effect: 'code',
+      })
+      expect(String(seen[0]?.body['details'])).toContain('Fetch latest gold price')
+      expect(String(seen[0]?.body['details'])).toContain('30')
+
+      allow = true
+      expect(await call('pad_create', agentPanel)).toMatch(/已创建面板/)
+      const id = store.list()[0]!.id
+      expect(seen).toHaveLength(2)
+
+      allow = false
+      await expect(call('pad_update', { id, agent: { instruction: 'Fetch silver price', everyMinutes: 45 } })).rejects.toThrow(/用户拒绝/)
+      expect(seen).toHaveLength(3)
+      expect(seen[2]?.body).toMatchObject({
+        tool: 'pad_update',
+        action: 'agent-refresh',
+        effect: 'code',
+      })
+      expect(String(seen[2]?.body['details'])).toContain('Fetch silver price')
+      expect(String(seen[2]?.body['details'])).toContain('45')
+
+      // Removing agent does not trigger desktop confirm.
+      expect(await call('pad_update', { id, agent: null })).toMatch(/已更新面板/)
+      expect(seen).toHaveLength(3)
+    } finally {
+      hub.dispose()
+      server.closeAllConnections()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+      if (savedUrl === undefined) delete process.env['DSH_DESKTOP_INSTALL_URL']
+      else process.env['DSH_DESKTOP_INSTALL_URL'] = savedUrl
+      if (savedSecrets === undefined) Reflect.deleteProperty(globalThis, secretsSym)
+      else Reflect.set(globalThis, secretsSym, savedSecrets)
+    }
+  })
 })
