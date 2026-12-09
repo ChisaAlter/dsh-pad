@@ -830,4 +830,107 @@ describe('AgentRefresher', () => {
       await rm(dir, { recursive: true, force: true })
     }
   })
+
+  it('excludes local filesystem tools from restrict and enforces a fail-closed guard', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-pad-agent-fs-'))
+    const store = new PanelStore(join(dir, 'panels.json'))
+    const panel = await store.create(definition)
+    const restrict = vi.fn()
+    let guardFn: ((exec: { name: string }) => string | undefined) | undefined
+    const guard = vi.fn((fn: (exec: { name: string }) => string | undefined) => { guardFn = fn })
+    const localFsTools = ['read_file', 'list_dir', 'glob', 'grep', 'search_files', 'read', 'ls']
+    const agents = {
+      create: async (options: { setup: (ctx: unknown, agent: unknown) => Promise<void> }) => {
+        const fakeAgent = { followup: () => {}, whenIdle: async () => {}, cancel: () => {} }
+        await options.setup({
+          tools: {
+            schemas: () => [
+              ...localFsTools.map(name => ({ name })),
+              { name: 'bash' },
+              { name: 'write_file' },
+              { name: 'run_code' },
+              { name: 'pad_create' },
+              { name: 'pad_delete' },
+              { name: 'web_search' },
+              { name: 'web_fetch' },
+            ],
+            restrict,
+            guard,
+            register: () => {},
+          },
+        }, fakeAgent)
+        return { agent: fakeAgent, dispose: async () => {} }
+      },
+    }
+    const ctx = { get: (name: string) => name === 'agents' ? agents : undefined } as unknown as Context
+    const refresher = new AgentRefresher(ctx, store, {
+      timeoutMs: 10_000, concurrency: 1, retryMinutes: 5, workDir: join(dir, 'work'),
+    }, () => {})
+    try {
+      refresher.start()
+      refresher.request(panel.id)
+      await vi.waitFor(() => expect(refresher.isBusy(panel.id)).toBe(false))
+
+      expect(restrict).toHaveBeenCalledTimes(1)
+      const restrictArgs = restrict.mock.calls[0]?.[0] as { allow: string[], deny?: string[] }
+      expect(restrictArgs.allow).toEqual(['web_search', 'web_fetch'])
+      expect(restrictArgs.allow.filter(t => localFsTools.includes(t))).toEqual([])
+      expect(restrictArgs.deny).toEqual(['pad_create', 'pad_delete'])
+
+      expect(guard).toHaveBeenCalledTimes(1)
+      expect(guardFn).toBeDefined()
+      for (const allowed of ['web_search', 'web_fetch', 'pad_submit_data', 'pad_report_failure']) {
+        expect(guardFn!({ name: allowed })).toBeUndefined()
+      }
+      for (const blocked of [...localFsTools, 'bash', 'write_file', 'run_code', 'pad_create', 'pad_delete', 'custom_tool']) {
+        expect(typeof guardFn!({ name: blocked })).toBe('string')
+      }
+    } finally {
+      refresher.stop()
+      const { rm } = await import('node:fs/promises')
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('still enforces fail-closed guard when schemas and restrict are unavailable', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-pad-agent-no-restrict-'))
+    const store = new PanelStore(join(dir, 'panels.json'))
+    const panel = await store.create(definition)
+    let guardFn: ((exec: { name: string }) => string | undefined) | undefined
+    const guard = vi.fn((fn: (exec: { name: string }) => string | undefined) => { guardFn = fn })
+    const agents = {
+      create: async (options: { setup: (ctx: unknown, agent: unknown) => Promise<void> }) => {
+        const fakeAgent = { followup: () => {}, whenIdle: async () => {}, cancel: () => {} }
+        await options.setup({
+          tools: {
+            guard,
+            register: () => {},
+          },
+        }, fakeAgent)
+        return { agent: fakeAgent, dispose: async () => {} }
+      },
+    }
+    const ctx = { get: (name: string) => name === 'agents' ? agents : undefined } as unknown as Context
+    const refresher = new AgentRefresher(ctx, store, {
+      timeoutMs: 10_000, concurrency: 1, retryMinutes: 5, workDir: join(dir, 'work'),
+    }, () => {})
+    try {
+      refresher.start()
+      refresher.request(panel.id)
+      await vi.waitFor(() => expect(refresher.isBusy(panel.id)).toBe(false))
+
+      expect(guardFn).toBeDefined()
+      expect(guardFn!({ name: 'pad_submit_data' })).toBeUndefined()
+      expect(guardFn!({ name: 'pad_report_failure' })).toBeUndefined()
+      expect(guardFn!({ name: 'web_search' })).toBeUndefined()
+      expect(guardFn!({ name: 'web_fetch' })).toBeUndefined()
+      expect(typeof guardFn!({ name: 'read_file' })).toBe('string')
+      expect(typeof guardFn!({ name: 'bash' })).toBe('string')
+      expect(typeof guardFn!({ name: 'pad_create' })).toBe('string')
+    } finally {
+      refresher.stop()
+      const { rm } = await import('node:fs/promises')
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 })

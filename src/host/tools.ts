@@ -8,7 +8,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-user-approval'
-import type { Json, PanelDefinition, PanelRecord, PanelSource } from '../shared/types.ts'
+import type { AgentRefresh, Json, PanelDefinition, PanelRecord, PanelSource } from '../shared/types.ts'
 import { assertPanelData, type Limits, PanelValidationError, validateDefinition } from '../shared/validate.ts'
 import type { AgentRefresher } from './agent-refresh.ts'
 import { PANEL_GUIDE, PANEL_TOPICS, panelManual, type PanelTopic } from './guide.ts'
@@ -98,6 +98,18 @@ function sourceSecretNames(source: PanelSource): string[] {
 
 function isRiskySource(source: PanelSource): boolean {
   return source.kind === 'command' || sourceSecretNames(source).length > 0
+}
+
+function sameAgent(a: AgentRefresh | null | undefined, b: AgentRefresh | null | undefined): boolean {
+  if (a == null || b == null) return a == null && b == null
+  return a.instruction === b.instruction && a.everyMinutes === b.everyMinutes
+}
+
+function describeAgent(agent: AgentRefresh): string {
+  const preview = agent.instruction.length > BODY_PREVIEW_CHARS
+    ? `${agent.instruction.slice(0, BODY_PREVIEW_CHARS)}…（共 ${agent.instruction.length} 字符，已截断）`
+    : agent.instruction
+  return `• 每 ${agent.everyMinutes} 分钟运行后台 AI 刷新\n  刷新说明：${preview}`
 }
 
 function describeSources(sources: readonly PanelSource[]): string {
@@ -251,6 +263,27 @@ export function registerTools(deps: ToolDeps): void {
     await requestHarnessApproval({ tool, action: 'run-sources', effect: 'code', summary, details }, exec)
   }
 
+  async function gateAgentRefresh(
+    tool: 'pad_create' | 'pad_update',
+    title: string,
+    agent: AgentRefresh,
+    exec?: Partial<ToolRunContext>,
+  ): Promise<void> {
+    const summary = `面板「${title}」将启用后台 AI 定时刷新`
+    const details = describeAgent(agent)
+    if (isDesktopConfirmEnabled()) {
+      await confirmModelAction({
+        tool,
+        action: 'agent-refresh',
+        effect: 'code',
+        summary,
+        details,
+      }, exec?.signal)
+      return
+    }
+    await requestHarnessApproval({ tool, action: 'agent-refresh', effect: 'code', summary, details }, exec)
+  }
+
   function readingsReport(readings: readonly { id: string, ok: boolean, value?: Json, error?: string }[]): string[] {
     return readings.map(r => r.ok ? `- ${r.id}: ✓ ${sample(r.value)}` : `- ${r.id}: ✗ ${r.error}`)
   }
@@ -400,6 +433,9 @@ export function registerTools(deps: ToolDeps): void {
         && JSON.stringify(p.definition) === JSON.stringify(definition))
       if (existingSame === undefined) {
         await gateRiskySources('pad_create', definition.title, definition.sources, exec)
+        if (definition.agent != null) {
+          await gateAgentRefresh('pad_create', definition.title, definition.agent, exec)
+        }
       }
       let notes: string[] = []
       const result = typeof store.createOrUpdate === 'function'
@@ -481,6 +517,9 @@ export function registerTools(deps: ToolDeps): void {
         if (changedRisky.length > 0) {
           await gateRiskySources('pad_update', candidate.title, candidate.sources, exec)
         }
+      }
+      if (fields.agent !== undefined && candidate.agent != null && !sameAgent(current.definition.agent, candidate.agent)) {
+        await gateAgentRefresh('pad_update', candidate.title, candidate.agent, exec)
       }
       if (candidate.model) await assertModel(ctx, candidate.model)
       // Model lookup is asynchronous. Merge only the requested fields into the

@@ -46,10 +46,8 @@ const GLOBAL_PAD_TOOLS: readonly string[] = [
   'pad_list', 'pad_get', 'pad_test_source', 'pad_models', 'pad_guide',
   'pad_create', 'pad_update', 'pad_refresh', 'pad_delete',
 ]
-/** Inherited read-only fetch/search tools a background refresh agent may keep. */
-const REFRESH_READONLY_TOOLS = new Set([
-  'web_search', 'web_fetch', 'read_file', 'list_dir', 'glob', 'grep', 'search_files', 'read', 'ls',
-])
+/** Inherited read-only web fetch/search tools a background refresh agent may keep. */
+const REFRESH_READONLY_TOOLS = new Set(['web_search', 'web_fetch'])
 
 type CancelReason = 'stopped' | 'changed' | 'timeout'
 
@@ -307,11 +305,11 @@ export class AgentRefresher {
             }
             if (typeof toolsService?.guard === 'function') {
               toolsService.guard((exec) => (
-                exec.name.startsWith('pad_')
-                && exec.name !== 'pad_submit_data'
-                && exec.name !== 'pad_report_failure'
-                  ? '后台刷新禁止调用全局面板管理工具'
-                  : undefined
+                REFRESH_READONLY_TOOLS.has(exec.name)
+                || exec.name === 'pad_submit_data'
+                || exec.name === 'pad_report_failure'
+                  ? undefined
+                  : '后台刷新仅允许调用联网查询与结果提交工具'
               ))
             }
             if (typeof agent?.session?.append === 'function') {
