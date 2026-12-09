@@ -37,6 +37,8 @@ const client = {
   platform: 'browser',
   target: 'es2022',
   jsx: 'automatic',
+  minify: !dev,
+  keepNames: true,
   sourcemap: 'linked',
   external: PLATFORM_MODULES,
   define: { 'process.env.NODE_ENV': JSON.stringify(dev ? 'development' : 'production') },
@@ -56,13 +58,13 @@ if (watch) {
   const rebuildHost = () => {
     clearTimeout(timer)
     timer = setTimeout(() => {
-      hostBuild = hostBuild.catch(() => {}).then(() => buildHost())
+      hostBuild = hostBuild.catch(() => {}).then(() => buildHost({ dev }))
       void hostBuild.catch(error => console.error('[dsh-pad] Host rebuild failed', error))
     }, 60)
   }
-  await buildHost()
+  await buildHost({ dev })
   watchFiles(new URL('../src/', import.meta.url), { recursive: true }, rebuildHost)
   await (await context(client)).watch()
 } else {
-  await Promise.all([buildHost(), build(client)])
+  await Promise.all([buildHost({ dev }), build(client)])
 }
