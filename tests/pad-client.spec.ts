@@ -125,6 +125,26 @@ describe('history cached on the Host', () => {
     expect(store.get('p_1')?.get('metric')).toEqual([a, b, c])
   })
 
+  it('preserves local point references on merge and array reference when snapshot adds nothing', () => {
+    const a = point(1, '2026-10-23T07:00:00.000Z')
+    const b = point(2, '2026-10-23T07:05:00.000Z')
+    const c = point(3, '2026-10-23T07:10:00.000Z')
+    const initial = [a]
+    const store = new Map([['p_1', new Map([['metric', initial]])]])
+    seedPanelHistory(store, view({ metric: [point(0, '2026-10-23T06:55:00.000Z'), point(99, a.at)] }))
+    expect(store.get('p_1')?.get('metric')).toBe(initial)
+    expect(store.get('p_1')?.get('metric')?.[0]).toBe(a)
+
+    seedPanelHistory(store, view({ metric: [c, b, point(99, a.at)] }))
+    const merged = store.get('p_1')?.get('metric')
+    expect(merged).toEqual([a, b, c])
+    expect(merged?.[0]).toBe(a)
+    expect(merged?.[1]).not.toBe(b)
+
+    seedPanelHistory(store, view({ metric: [c, b, point(99, a.at)] }))
+    expect(store.get('p_1')?.get('metric')).toBe(merged)
+  })
+
   it('does not revive points older than the local window when a newer snapshot arrives', () => {
     const kept = point(2, '2026-10-23T07:05:00.000Z')
     const newer = point(3, '2026-10-23T07:10:00.000Z')
@@ -326,6 +346,79 @@ describe('history follows source definitions and live readings', () => {
       { ok: true, value: 2, at: 'not a date' },
     ]) stream.emit({ type: 'data', panelId: 'p_1', data: data({ metric: reading }) })
     expect(client.historyOf('p_1', 'metric')).toEqual([point(1, at)])
+  })
+
+  it('preserves unchanged point and array references across live appends, duplicates, and in-window updates', () => {
+    const t1 = '2026-10-23T07:00:00.000Z'
+    const t2 = '2026-10-23T07:05:00.000Z'
+    const t3 = '2026-10-23T07:10:00.000Z'
+    const t4 = '2026-10-23T07:15:00.000Z'
+    const panel = {
+      ...view({ metric: [point(1, t1), point(3, t3)], other: [point(10, t1)] }),
+      definition: definition([source('metric'), source('other')]),
+    }
+    emitPanels(panel)
+    const initialMetric = client.historyOf('p_1', 'metric')
+    const initialOther = client.historyOf('p_1', 'other')
+
+    // Appending a new reading to metric keeps earlier metric points and other's array intact.
+    latestStream().emit({
+      type: 'data',
+      panelId: 'p_1',
+      data: data({ metric: { ok: true, value: 4, at: t4 }, other: { ok: true, value: 10, at: t1 } }),
+    })
+    const afterAppend = client.historyOf('p_1', 'metric')
+    expect(afterAppend).not.toBe(initialMetric)
+    expect(afterAppend).toHaveLength(3)
+    expect(afterAppend[0]).toBe(initialMetric[0])
+    expect(afterAppend[1]).toBe(initialMetric[1])
+    expect(client.historyOf('p_1', 'other')).toBe(initialOther)
+
+    // Identical tail reading is a no-op and keeps the exact array reference.
+    emitReading(4, t4)
+    expect(client.historyOf('p_1', 'metric')).toBe(afterAppend)
+
+    // Equivalent timestamp with a different string still replaces only the tail slot.
+    const t4Offset = '2026-10-23T07:15:00+00:00'
+    emitReading(4, t4Offset)
+    const afterOffset = client.historyOf('p_1', 'metric')
+    expect(afterOffset).not.toBe(afterAppend)
+    expect(afterOffset[0]).toBe(afterAppend[0])
+    expect(afterOffset[1]).toBe(afterAppend[1])
+    expect(afterOffset[2]).toEqual({ value: 4, at: t4Offset })
+
+    // Freshly parsed object value at the tail replaces only the tail slot.
+    latestStream().emit({
+      type: 'data',
+      panelId: 'p_1',
+      data: data({ metric: { ok: true, value: { n: 1 }, at: t4Offset } }),
+    })
+    const afterObj1 = client.historyOf('p_1', 'metric')
+    latestStream().emit({
+      type: 'data',
+      panelId: 'p_1',
+      data: data({ metric: { ok: true, value: { n: 1 }, at: t4Offset } }),
+    })
+    const afterObj2 = client.historyOf('p_1', 'metric')
+    expect(afterObj2).not.toBe(afterObj1)
+    expect(afterObj2[0]).toBe(afterObj1[0])
+    expect(afterObj2[1]).toBe(afterObj1[1])
+    expect(afterObj2[2]).not.toBe(afterObj1[2])
+
+    // In-window backfill and replacement preserve all other point references.
+    emitReading(2, t2)
+    const afterBackfill = client.historyOf('p_1', 'metric')
+    expect(afterBackfill.map(p => p.at)).toEqual([t1, t2, t3, t4Offset])
+    expect(afterBackfill[0]).toBe(afterObj2[0])
+    expect(afterBackfill[2]).toBe(afterObj2[1])
+    expect(afterBackfill[3]).toBe(afterObj2[2])
+
+    emitReading(20, t2)
+    const afterReplace = client.historyOf('p_1', 'metric')
+    expect(afterReplace[0]).toBe(afterBackfill[0])
+    expect(afterReplace[1]).toEqual({ value: 20, at: t2 })
+    expect(afterReplace[2]).toBe(afterBackfill[2])
+    expect(afterReplace[3]).toBe(afterBackfill[3])
   })
 })
 

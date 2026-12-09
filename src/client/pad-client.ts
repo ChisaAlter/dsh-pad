@@ -153,15 +153,69 @@ function sourceKey(source: PanelSource): string {
         source.body ?? null, source.parse, source.intervalSec, source.timeoutMs ?? null])
 }
 
-/** Keep the latest value at each instant, oldest first, without reviving evicted points. */
-function mergeHistory(points: readonly HistoryPoint[], minimum = -Infinity): HistoryPoint[] {
+/** Insert or update one live reading in ascending time order without re-wrapping existing points. */
+function insertHistoryPoint(points: HistoryPoint[], value: HistoryPoint['value'], at: string): HistoryPoint[] {
+  const time = typeof at === 'string' ? Date.parse(at) : NaN
+  if (!Number.isFinite(time)) return points
+  if (points.length === 0) return [{ value, at }]
+
+  const last = points[points.length - 1]!
+  const lastTime = Date.parse(last.at)
+  if (time > lastTime) {
+    const nextPoint: HistoryPoint = { value, at }
+    return points.length >= HISTORY_LIMIT
+      ? [...points.slice(points.length - HISTORY_LIMIT + 1), nextPoint]
+      : [...points, nextPoint]
+  }
+  if (time === lastTime) {
+    if (last.at === at && Object.is(last.value, value)) return points
+    const next = points.slice()
+    next[next.length - 1] = { value, at }
+    return next
+  }
+
+  const firstTime = Date.parse(points[0]!.at)
+  if (time < firstTime) return points
+
+  let low = 0
+  let high = points.length - 1
+  while (low < high) {
+    const mid = (low + high) >>> 1
+    if (Date.parse(points[mid]!.at) < time) low = mid + 1
+    else high = mid
+  }
+
+  const existing = points[low]!
+  if (Date.parse(existing.at) === time) {
+    if (existing.at === at && Object.is(existing.value, value)) return points
+    const next = points.slice()
+    next[low] = { value, at }
+    return next
+  }
+
+  const next = [...points.slice(0, low), { value, at }, ...points.slice(low)]
+  return next.length > HISTORY_LIMIT ? next.slice(-HISTORY_LIMIT) : next
+}
+
+/** Keep the latest value at each instant, oldest first, preserving local point references on ties. */
+function mergeHistory(incoming: readonly HistoryPoint[], local: HistoryPoint[] = []): HistoryPoint[] {
+  const minimum = local.length > 0 ? Date.parse(local[0]!.at) : -Infinity
   const byTime = new Map<number, HistoryPoint>()
-  for (const point of points) {
+  for (const point of incoming) {
     const time = typeof point?.at === 'string' ? Date.parse(point.at) : NaN
     if (!Number.isFinite(time) || time < minimum) continue
     byTime.set(time, { value: point.value, at: point.at })
   }
-  return [...byTime].sort(([a], [b]) => a - b).slice(-HISTORY_LIMIT).map(([, point]) => point)
+  for (const point of local) {
+    const time = typeof point?.at === 'string' ? Date.parse(point.at) : NaN
+    if (!Number.isFinite(time) || time < minimum) continue
+    byTime.set(time, point)
+  }
+  const merged = [...byTime].sort(([a], [b]) => a - b).slice(-HISTORY_LIMIT).map(([, point]) => point)
+  if (local.length > 0 && merged.length === local.length && merged.every((point, index) => point === local[index])) {
+    return local
+  }
+  return merged
 }
 
 /**
@@ -177,9 +231,9 @@ export function seedPanelHistory(store: Map<string, Map<string, HistoryPoint[]>>
     const points = panel.history[sourceId]
     if (!Array.isArray(points) || points.length === 0) continue
     let panelHistory = store.get(panel.id)
-    const local = panelHistory?.get(sourceId) ?? []
-    const clean = mergeHistory([...points, ...local], local.length > 0 ? Date.parse(local[0]!.at) : -Infinity)
-    if (clean.length === 0) continue
+    const local = panelHistory?.get(sourceId)
+    const clean = mergeHistory(points, local ?? [])
+    if (clean.length === 0 || clean === local) continue
     if (panelHistory === undefined) {
       panelHistory = new Map()
       store.set(panel.id, panelHistory)
@@ -613,8 +667,8 @@ export class PadClient {
     for (const [sourceId, reading] of Object.entries(data.sources)) {
       if (!keys.has(sourceId) || !reading.ok || reading.value === undefined) continue
       const points = panelHistory.get(sourceId) ?? []
-      const clean = mergeHistory([...points, { value: reading.value, at: reading.at }], points.length > 0 ? Date.parse(points[0]!.at) : -Infinity)
-      if (clean.length > 0) panelHistory.set(sourceId, clean)
+      const clean = insertHistoryPoint(points, reading.value, reading.at)
+      if (clean !== points && clean.length > 0) panelHistory.set(sourceId, clean)
     }
   }
 
