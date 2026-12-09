@@ -7,7 +7,7 @@
  * to this component, which accepts a fixed set of requests from exactly this
  * frame carrying this frame's token.
  */
-import { type PointerEvent as ReactPointerEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, type PointerEvent as ReactPointerEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { PanelRunResult, PanelView } from '../shared/types.ts'
 import { classifyFrameLoad, shouldRecoverFrame } from './frame-lifecycle.ts'
 import { HistorySync } from './history-sync.ts'
@@ -82,7 +82,7 @@ type FrameMessage =
   | { kind: 'ok' }
   | { kind: 'error', message: string }
 
-export function PanelFrame({ view, histories, theme, lang, onRefresh, onAsk, onRun, onScriptError, onEscape, height, onHeightChange, resizeLabel, resizable = true }: PanelFrameProps) {
+export const PanelFrame = memo(function PanelFrame({ view, histories, theme, lang, onRefresh, onAsk, onRun, onScriptError, onEscape, height, onHeightChange, resizeLabel, resizable = true }: PanelFrameProps) {
   const frameRef = useRef<HTMLIFrameElement>(null)
   const readyRef = useRef(false)
   const loadsRef = useRef(0)
@@ -346,4 +346,4 @@ export function PanelFrame({ view, histories, theme, lang, onRefresh, onAsk, onR
         : null}
     </div>
   )
-}
+})

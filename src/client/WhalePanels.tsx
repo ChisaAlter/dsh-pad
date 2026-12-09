@@ -1,8 +1,7 @@
 /** Whale Isle's sidebar uses the active Pad client, not a second installation. */
 import { Button, Input, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import type { PanelView } from '../shared/types.ts'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { composer } from './composer.ts'
 import { PanelCard, type PanelCardProps } from './PanelCard.tsx'
 import type { PadClient } from './pad-client.ts'
@@ -28,12 +27,25 @@ function readDisplay(): DisplayPrefs {
   } catch { return { hidden: [], order: [] } }
 }
 
-function SidebarCard(props: PanelCardProps) {
+const SidebarCard = memo(function SidebarCard(props: PanelCardProps) {
   const { client, view, clockActive } = props
   useEffect(() => {
     if (clockActive && !view.collapsed) return client.watchPanel(view.id, 'embedded')
   }, [client, clockActive, view.id, view.collapsed])
   return <RenderBoundary t={props.t} resetKey={view.version} title={view.definition.title}><PanelCard {...props} /></RenderBoundary>
+})
+
+type SidebarActions = NonNullable<PanelCardProps['sidebarActions']>
+interface SidebarCardCache {
+  onHeightChange: (next: number | undefined) => void
+  onExpand: () => void
+  moveUp: () => void
+  moveDown: () => void
+  hide: () => void
+  t?: PropsLocale<'dsh-pad'>['t']
+  isFirst?: boolean
+  isLast?: boolean
+  actions?: SidebarActions
 }
 
 export function createWhalePanels(client: PadClient) {
@@ -83,18 +95,38 @@ export function createWhalePanels(client: PadClient) {
       return watchTheme(update)
     }, [active])
 
-    const orderIndex = new Map(prefs.order.map((id, index) => [id, index]))
-    const visible = snap.panels.filter(panel => !prefs.hidden.includes(panel.id)).sort((a, b) =>
-      (orderIndex.get(a.id) ?? Infinity) - (orderIndex.get(b.id) ?? Infinity))
-    const persist = (next: DisplayPrefs) => {
+    const orderIndex = useMemo(() => new Map(prefs.order.map((id, index) => [id, index])), [prefs.order])
+    const visible = useMemo(
+      () => snap.panels.filter(panel => !prefs.hidden.includes(panel.id)).sort((a, b) =>
+        (orderIndex.get(a.id) ?? Infinity) - (orderIndex.get(b.id) ?? Infinity)),
+      [snap.panels, prefs.hidden, orderIndex],
+    )
+    const panelIdsKey = useMemo(() => snap.panels.map(panel => panel.id).join('\u0000'), [snap.panels])
+    const visibleRef = useRef(visible)
+    visibleRef.current = visible
+    const prefsRef = useRef(prefs)
+    prefsRef.current = prefs
+    const onDraftInsertedRef = useRef(onDraftInserted)
+    onDraftInsertedRef.current = onDraftInserted
+    const cardCacheRef = useRef(new Map<string, SidebarCardCache>())
+
+    useEffect(() => {
+      const activeIds = new Set(snap.panels.map(panel => panel.id))
+      for (const id of cardCacheRef.current.keys()) {
+        if (!activeIds.has(id)) cardCacheRef.current.delete(id)
+      }
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [panelIdsKey])
+
+    const persist = useCallback((next: DisplayPrefs) => {
       try {
         localStorage.setItem(DISPLAY_KEY, JSON.stringify(next))
       } catch {
         // Storage full or unavailable: keep in-memory sidebar preferences.
       }
       setPrefs(next)
-    }
-    const setLocalHeight = (panelId: string, next: number | undefined) => {
+    }, [])
+    const setLocalHeight = useCallback((panelId: string, next: number | undefined) => {
       setHeights(previous => {
         if (next === undefined) {
           if (!(panelId in previous)) return previous
@@ -104,20 +136,59 @@ export function createWhalePanels(client: PadClient) {
         }
         return { ...previous, [panelId]: next }
       })
-    }
-    const move = (panel: PanelView, index: number, delta: number) => {
-      const order = visible.map(view => view.id)
+    }, [])
+    const toggleLocalHeight = useCallback((panelId: string) => {
+      setHeights(previous => {
+        if (previous[panelId] === undefined) return { ...previous, [panelId]: 480 }
+        const copy = { ...previous }
+        delete copy[panelId]
+        return copy
+      })
+    }, [])
+    const moveById = useCallback((panelId: string, delta: -1 | 1) => {
+      const order = visibleRef.current.map(view => view.id)
+      const index = order.indexOf(panelId)
+      if (index < 0) return
       const other = order[index + delta]
       if (other === undefined) return
-      order[index + delta] = panel.id
+      order[index + delta] = panelId
       order[index] = other
-      persist({ ...prefs, order })
-    }
-    const ask = (text: string): boolean => {
+      persist({ ...prefsRef.current, order })
+    }, [persist])
+    const hideById = useCallback((panelId: string) => {
+      const current = prefsRef.current
+      if (current.hidden.includes(panelId)) return
+      persist({ ...current, hidden: [...current.hidden, panelId] })
+    }, [persist])
+    const ask = useCallback((text: string): boolean => {
       const inserted = composer.insert(text) !== 'unavailable'
       setNotice(inserted ? 'whale.filled' : 'whale.unavailable')
-      if (inserted) onDraftInserted?.()
+      if (inserted) onDraftInsertedRef.current?.()
       return inserted
+    }, [])
+    const cardEntryFor = (panelId: string, isFirst: boolean, isLast: boolean): SidebarCardCache => {
+      let entry = cardCacheRef.current.get(panelId)
+      if (entry === undefined) {
+        entry = {
+          onHeightChange: next => setLocalHeight(panelId, next),
+          onExpand: () => toggleLocalHeight(panelId),
+          moveUp: () => moveById(panelId, -1),
+          moveDown: () => moveById(panelId, 1),
+          hide: () => hideById(panelId),
+        }
+        cardCacheRef.current.set(panelId, entry)
+      }
+      if (entry.actions === undefined || entry.t !== t || entry.isFirst !== isFirst || entry.isLast !== isLast) {
+        entry.t = t
+        entry.isFirst = isFirst
+        entry.isLast = isLast
+        entry.actions = [
+          { label: t('card.moveUp'), icon: 'up', disabled: isFirst, run: entry.moveUp },
+          { label: t('card.moveDown'), icon: 'down', disabled: isLast, run: entry.moveDown },
+          { label: t('whale.hide'), icon: 'trash', run: entry.hide },
+        ]
+      }
+      return entry
     }
     const showAdd = () => { setNotice(undefined); setAdd(true) }
     const status = notice && <p className="dshpad-whale-notice" role="status">{t(notice)}</p>
@@ -125,15 +196,14 @@ export function createWhalePanels(client: PadClient) {
     return <div className="dshpad-root dshpad-whale-panels" data-mode={theme.mode} ref={root}>
       {!snap.connected && <p className="dshpad-whale-notice" role="status">{t(snap.loaded ? 'dock.offline' : 'dock.connecting')}</p>}
       {!(add && active) && status}
-      {visible.map((view, index) => <SidebarCard key={view.id} view={view} client={client} theme={theme}
-        lang={lang} t={t} clockActive={active} fresh={snap.fresh === view.id} dragging={false} dropTarget={false}
-        height={heights[view.id]} onHeightChange={next => setLocalHeight(view.id, next)}
-        onAsk={ask} onExpand={() => setLocalHeight(view.id, heights[view.id] === undefined ? 480 : undefined)}
-        sidebarActions={[
-          { label: t('card.moveUp'), icon: 'up', disabled: index === 0, run: () => move(view, index, -1) },
-          { label: t('card.moveDown'), icon: 'down', disabled: index === visible.length - 1, run: () => move(view, index, 1) },
-          { label: t('whale.hide'), icon: 'trash', run: () => persist({ ...prefs, hidden: [...prefs.hidden, view.id] }) },
-        ]} />)}
+      {visible.map((view, index) => {
+        const entry = cardEntryFor(view.id, index === 0, index === visible.length - 1)
+        return <SidebarCard key={view.id} view={view} client={client} theme={theme}
+          lang={lang} t={t} clockActive={active} fresh={snap.fresh === view.id} dragging={false} dropTarget={false}
+          height={heights[view.id]} onHeightChange={entry.onHeightChange}
+          onAsk={ask} onExpand={entry.onExpand}
+          sidebarActions={entry.actions} />
+      })}
       {snap.loaded && visible.length === 0 && <div className="dshpad-whale-empty">
         <Button variant="outline" onClick={showAdd}>{t('whale.add')}</Button>
       </div>}

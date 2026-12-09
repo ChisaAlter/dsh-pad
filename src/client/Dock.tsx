@@ -12,6 +12,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -311,7 +312,7 @@ export function createDock(client: PadClient) {
       setUpdateBusy(false)
     }
 
-    const ask = (text: string, submit: boolean, insert = false): boolean => {
+    const ask = useCallback((text: string, submit: boolean, insert = false): boolean => {
       const result = insert ? composer.insert(text) : composer.fill(text, submit)
       if (result === 'unavailable') {
         void navigator.clipboard?.writeText(text).catch(() => {})
@@ -320,7 +321,32 @@ export function createDock(client: PadClient) {
       }
       if (result === 'filled' && submit) setNotice(t('new.filled'))
       return true
-    }
+    }, [t])
+
+    const cardAsk = useCallback((text: string, submit: boolean) => {
+      ask(text, submit)
+    }, [ask])
+    const focusedHistories = useCallback(
+      () => (focusedId === undefined ? {} : client.historiesOf(focusedId) as Record<string, readonly HistoryPoint[]>),
+      [focusedId],
+    )
+    const focusedRefresh = useCallback(() => {
+      if (focusedId !== undefined) void client.act({ op: 'refresh', panelId: focusedId })
+    }, [focusedId])
+    const focusedAsk = useCallback((text: string) => {
+      ask(text, false)
+    }, [ask])
+    const focusedRun = useCallback(
+      (prompt: string, system?: string, signal?: AbortSignal) => (
+        focusedId === undefined
+          ? Promise.resolve({ ok: false, error: 'Panel not found' })
+          : client.run(focusedId, prompt, system, signal)
+      ),
+      [focusedId],
+    )
+    const focusedEscape = useCallback(() => {
+      setFocusedId(undefined)
+    }, [])
 
     const attention = snap.panels.some(needsAttention)
     const viewportReady = viewport.width > 0 && viewport.height > 0
@@ -487,6 +513,31 @@ export function createDock(client: PadClient) {
       }
       gestures.start(event, { move, end: finish, cancel: () => setDrag(undefined) })
     }
+
+    const startCardDragRef = useRef(startCardDrag)
+    startCardDragRef.current = startCardDrag
+    const cardHandlersRef = useRef(new Map<string, {
+      onExpand: () => void
+      onDragStart: (event: ReactPointerEvent<HTMLElement>) => void
+    }>())
+    const cardHandlersFor = (panelId: string) => {
+      let entry = cardHandlersRef.current.get(panelId)
+      if (entry === undefined) {
+        entry = {
+          onExpand: () => setFocusedId(panelId),
+          onDragStart: event => startCardDragRef.current(panelId, event),
+        }
+        cardHandlersRef.current.set(panelId, entry)
+      }
+      return entry
+    }
+    useEffect(() => {
+      const activeIds = new Set(snap.panels.map(panel => panel.id))
+      for (const id of cardHandlersRef.current.keys()) {
+        if (!activeIds.has(id)) cardHandlersRef.current.delete(id)
+      }
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [panelIdsKey])
 
     const startSplit = (path: readonly number[], boundary: number, event: ReactPointerEvent<HTMLDivElement>): void => {
       if (event.button !== 0) return
@@ -822,6 +873,7 @@ export function createDock(client: PadClient) {
       if (node.kind === 'leaf') {
         const view = panelsById.get(node.id)
         if (view === undefined) return null
+        const handlers = cardHandlersFor(view.id)
         return (
           <RenderBoundary key={node.id} resetKey={view.version} title={view.definition.title} t={t}>
           <PanelCard
@@ -835,9 +887,10 @@ export function createDock(client: PadClient) {
             dragging={drag?.id === view.id}
             dropTarget={drag?.target === view.id}
             dropZone={drag?.target === view.id ? drag.zone : undefined}
-            onAsk={(text, submit) => { ask(text, submit) }}
-            onExpand={() => setFocusedId(view.id)}
-            onDragStart={event => startCardDrag(view.id, event)}
+            height={snap.layout.heights[view.id]}
+            onAsk={cardAsk}
+            onExpand={handlers.onExpand}
+            onDragStart={handlers.onDragStart}
           />
           </RenderBoundary>
         )
@@ -933,14 +986,14 @@ export function createDock(client: PadClient) {
               : (
                 <PanelFrame
                   view={focusedView}
-                  histories={() => client.historiesOf(focusedView.id) as Record<string, readonly HistoryPoint[]>}
+                  histories={focusedHistories}
                   theme={theme}
                   lang={lang}
-                  onRefresh={() => void client.act({ op: 'refresh', panelId: focusedView.id })}
-                  onAsk={text => { ask(text, false) }}
-                  onRun={(prompt, system, signal) => client.run(focusedView.id, prompt, system, signal)}
+                  onRefresh={focusedRefresh}
+                  onAsk={focusedAsk}
+                  onRun={focusedRun}
                   onScriptError={setFocusedScriptError}
-                  onEscape={() => setFocusedId(undefined)}
+                  onEscape={focusedEscape}
                   resizeLabel={t('card.resize')}
                   resizable={false}
                 />
