@@ -23,6 +23,19 @@ interface CacheEntry {
   readonly points: readonly SourceReading[]
 }
 
+/** In-memory ring entry with incremental per-point serialized length accounting. */
+interface RingEntry extends CacheEntry {
+  /** Exact `JSON.stringify(point).length` for each entry in `points`. */
+  readonly pointSizes: readonly number[]
+  /** Sum of `pointSizes`, used to compute `JSON.stringify(points).length` in O(1). */
+  readonly totalPointChars: number
+}
+
+export interface RememberOptions {
+  /** Skip `assertSourceJson` when the caller has already validated `reading.value`. */
+  readonly validated?: boolean
+}
+
 interface CacheFile {
   readonly version: 2
   readonly panels: Record<string, Record<string, CacheEntry>>
@@ -58,29 +71,70 @@ function toReading(raw: unknown): SourceReading | undefined {
   }
 }
 
-function valueSize(value: unknown): number {
+/**
+ * Serialize `reading.value` once, enforce `MAX_CACHED_VALUE_CHARS`, and return
+ * the exact `JSON.stringify(reading).length` (or `undefined` if non-serializable
+ * or oversized).
+ */
+function measureReading(reading: SourceReading): number | undefined {
+  let serializedValue: string | undefined
   try {
-    return JSON.stringify(value)?.length ?? 0
+    serializedValue = JSON.stringify(reading.value)
   } catch {
-    return Number.POSITIVE_INFINITY
+    return undefined
+  }
+  if (serializedValue === undefined || serializedValue.length > MAX_CACHED_VALUE_CHARS) return undefined
+  try {
+    const wrapper = JSON.stringify({ ...reading, value: 0 })
+    if (wrapper === undefined) return undefined
+    return wrapper.length - 1 + serializedValue.length
+  } catch {
+    return undefined
   }
 }
 
+/** Exact `JSON.stringify(points).length` from the sum of serialized point lengths. */
+function ringSerializedSize(totalPointChars: number, count: number): number {
+  return count === 0 ? 2 : 2 + totalPointChars + count - 1
+}
+
 /** The ring a source should have after one more reading, oldest first. */
-function nextRing(previous: CacheEntry | undefined, key: string, reading: SourceReading): CacheEntry {
-  const points = previous?.key === key ? [...previous.points] : []
+function nextRing(
+  previous: RingEntry | undefined,
+  key: string,
+  reading: SourceReading,
+  pointSize: number,
+): RingEntry {
+  const reuse = previous?.key === key
+  const points = reuse ? [...previous.points] : []
+  const pointSizes = reuse ? [...previous.pointSizes] : []
+  let totalPointChars = reuse ? previous.totalPointChars : 0
   const last = points[points.length - 1]
   // Two readings of the same instant: the newer one wins, no extra point.
-  if (last !== undefined && last.at === reading.at) points[points.length - 1] = reading
-  else points.push(reading)
-  while (points.length > HISTORY_POINTS) points.shift()
+  if (last !== undefined && last.at === reading.at) {
+    totalPointChars -= pointSizes[pointSizes.length - 1]!
+    points[points.length - 1] = reading
+    pointSizes[pointSizes.length - 1] = pointSize
+    totalPointChars += pointSize
+  } else {
+    points.push(reading)
+    pointSizes.push(pointSize)
+    totalPointChars += pointSize
+  }
+  while (points.length > HISTORY_POINTS) {
+    points.shift()
+    totalPointChars -= pointSizes.shift()!
+  }
   // A panel whose single reading is huge still keeps a usable trend.
-  while (points.length > 1 && valueSize(points) > MAX_CACHED_HISTORY_CHARS) points.shift()
-  return { key, points }
+  while (points.length > 1 && ringSerializedSize(totalPointChars, points.length) > MAX_CACHED_HISTORY_CHARS) {
+    points.shift()
+    totalPointChars -= pointSizes.shift()!
+  }
+  return { key, points, pointSizes, totalPointChars }
 }
 
 export class ReadingCache {
-  private panels = new Map<string, Map<string, CacheEntry>>()
+  private panels = new Map<string, Map<string, RingEntry>>()
   private timer: ReturnType<typeof setTimeout> | undefined
   private dirty = false
   private revision = 0
@@ -132,17 +186,26 @@ export class ReadingCache {
         if (typeof key !== 'string' || key !== sourcesFingerprint([source])) continue
         // Older caches stored a single reading; accept it as a one-point ring.
         const raw = Array.isArray(points) ? points : reading === undefined ? [] : [reading]
-        const ring = raw
-          .map(toReading)
-          .filter((point): point is SourceReading => point !== undefined && valueSize(point.value!) <= MAX_CACHED_VALUE_CHARS)
-          .slice(-HISTORY_POINTS)
-        if (ring.length === 0) continue
+        const measured: Array<{ readonly point: SourceReading, readonly size: number }> = []
+        for (const item of raw) {
+          const point = toReading(item)
+          if (point === undefined) continue
+          const size = measureReading(point)
+          if (size === undefined) continue
+          measured.push({ point, size })
+        }
+        const kept = measured.slice(-HISTORY_POINTS)
+        if (kept.length === 0) continue
+        const ring = kept.map(item => item.point)
+        const pointSizes = kept.map(item => item.size)
+        let totalPointChars = 0
+        for (const size of pointSizes) totalPointChars += size
         let cached = this.panels.get(panel.id)
         if (cached === undefined) {
           cached = new Map()
           this.panels.set(panel.id, cached)
         }
-        cached.set(source.id, { key, points: ring })
+        cached.set(source.id, { key, points: ring, pointSizes, totalPointChars })
         let sources = newest.get(panel.id)
         if (sources === undefined) {
           sources = new Map()
@@ -155,20 +218,23 @@ export class ReadingCache {
   }
 
   /** Cache one successful reading; failed and oversized readings are ignored. */
-  remember(panelId: string, sourceId: string, key: string, reading: SourceReading): void {
+  remember(panelId: string, sourceId: string, key: string, reading: SourceReading, options?: RememberOptions): void {
     if (this.disposed || !reading.ok || reading.value === undefined) return
-    try {
-      assertSourceJson(reading.value)
-    } catch {
-      return
+    if (options?.validated !== true) {
+      try {
+        assertSourceJson(reading.value)
+      } catch {
+        return
+      }
     }
-    if (valueSize(reading.value) > MAX_CACHED_VALUE_CHARS) return
+    const pointSize = measureReading(reading)
+    if (pointSize === undefined) return
     let sources = this.panels.get(panelId)
     if (sources === undefined) {
       sources = new Map()
       this.panels.set(panelId, sources)
     }
-    sources.set(sourceId, nextRing(sources.get(sourceId), key, reading))
+    sources.set(sourceId, nextRing(sources.get(sourceId), key, reading, pointSize))
     this.schedule()
   }
 

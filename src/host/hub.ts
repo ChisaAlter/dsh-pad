@@ -312,7 +312,7 @@ export class DataHub {
         this.readings.set(panel.id, readings)
       }
       readings.set(sourceId, { key, reading })
-      this.cache?.remember(panel.id, sourceId, key, reading)
+      this.cache?.remember(panel.id, sourceId, key, reading, { validated: true })
       this.broadcastData(current)
       return reading
     })()
