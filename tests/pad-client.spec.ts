@@ -805,3 +805,146 @@ describe('run cancellation and orphan storage cleanup', () => {
     }
   })
 })
+
+describe('incremental data patches', () => {
+  let client: PadClient
+  const at1 = '2026-10-23T07:00:00.000Z'
+  const at2 = '2026-10-23T07:05:00.000Z'
+  const at3 = '2026-10-23T07:10:00.000Z'
+
+  beforeEach(() => {
+    FakeEventSource.instances = []
+    vi.stubGlobal('EventSource', FakeEventSource)
+    client = new PadClient()
+    client.start()
+  })
+
+  afterEach(() => {
+    client.stop()
+    vi.unstubAllGlobals()
+  })
+
+  it('merges a single-source patch without clobbering other sources or agent data', () => {
+    const initialPanel: PanelView = {
+      ...view({}),
+      definition: definition([source('fast'), source('slow')]),
+      data: {
+        sources: {
+          fast: { ok: true, value: 1, at: at1 },
+          slow: { ok: true, value: 'steady', at: at1 },
+        },
+        agent: { value: { summary: 'ok' }, at: at1 },
+      },
+    }
+    emitPanels(initialPanel)
+    latestStream().emit({
+      type: 'data',
+      panelId: 'p_1',
+      patch: true,
+      data: { sources: { fast: { ok: true, value: 2, at: at2 } } },
+    })
+    const panel = client.getSnapshot().panels[0]!
+    expect(panel.data.sources['fast']).toEqual({ ok: true, value: 2, at: at2 })
+    expect(panel.data.sources['slow']).toEqual({ ok: true, value: 'steady', at: at1 })
+    expect(panel.data.agent).toEqual({ value: { summary: 'ok' }, at: at1 })
+    expect(client.historyOf('p_1', 'fast')).toEqual([point(1, at1), point(2, at2)])
+    expect(client.historyOf('p_1', 'slow')).toEqual([{ value: 'steady', at: at1 }])
+  })
+
+  it('merges agent-only patches and preserves all existing sources', () => {
+    const initialPanel: PanelView = {
+      ...view({}),
+      definition: definition([source('metric')]),
+      data: {
+        sources: { metric: { ok: true, value: 10, at: at1 } },
+        agent: null,
+      },
+    }
+    emitPanels(initialPanel)
+    latestStream().emit({
+      type: 'data',
+      panelId: 'p_1',
+      patch: true,
+      data: { sources: {}, agent: { value: { count: 3 }, at: at2 } },
+    })
+    expect(client.getSnapshot().panels[0]?.data).toEqual({
+      sources: { metric: { ok: true, value: 10, at: at1 } },
+      agent: { value: { count: 3 }, at: at2 },
+    })
+    latestStream().emit({
+      type: 'data',
+      panelId: 'p_1',
+      patch: true,
+      data: { sources: {}, agent: null },
+    })
+    expect(client.getSnapshot().panels[0]?.data).toEqual({
+      sources: { metric: { ok: true, value: 10, at: at1 } },
+      agent: null,
+    })
+    expect(client.historyOf('p_1', 'metric')).toEqual([point(10, at1)])
+  })
+
+  it('ignores malformed patches and patches for unknown panels or removed sources without corrupting snapshot', () => {
+    const initialPanel: PanelView = {
+      ...view({}),
+      definition: definition([source('metric')]),
+      data: { sources: { metric: { ok: true, value: 1, at: at1 } }, agent: null },
+    }
+    emitPanels(initialPanel)
+    const before = client.getSnapshot()
+    const stream = latestStream()
+    for (const badFrame of [
+      { type: 'data', panelId: 'p_1', patch: true, data: null },
+      { type: 'data', panelId: 'p_1', patch: true, data: { sources: null } },
+      { type: 'data', panelId: 'p_1', patch: true, data: { sources: { metric: { ok: 'yes', at: at2 } } } },
+      { type: 'data', panelId: 'p_1', patch: true, data: { sources: {}, agent: { value: 1 } } },
+      { type: 'data', panelId: 'p_1', patch: 'yes', data: { sources: { metric: { ok: true, value: 2, at: at2 } }, agent: null } },
+      { type: 'data', panelId: 'p_unknown', patch: true, data: { sources: { metric: { ok: true, value: 2, at: at2 } } } },
+      { type: 'data', panelId: 'p_1', patch: true, data: { sources: { removed: { ok: true, value: 2, at: at2 } } } },
+    ]) {
+      stream.onmessage?.({ data: JSON.stringify(badFrame) })
+      expect(client.getSnapshot()).toBe(before)
+    }
+    expect(client.historyOf('p_1', 'metric')).toEqual([point(1, at1)])
+    expect(client.historyOf('p_1', 'removed')).toEqual([])
+
+    // Valid patch still applies afterward, ignoring any extra unknown source in the same frame.
+    stream.emit({
+      type: 'data',
+      panelId: 'p_1',
+      patch: true,
+      data: {
+        sources: {
+          metric: { ok: true, value: 5, at: at3 },
+          removed: { ok: true, value: 99, at: at3 },
+        },
+      },
+    })
+    expect(client.getSnapshot().panels[0]?.data.sources).toEqual({
+      metric: { ok: true, value: 5, at: at3 },
+    })
+  })
+
+  it('merges source ids such as constructor safely via own-property spread', () => {
+    const initialPanel: PanelView = {
+      ...view({}),
+      definition: definition([source('constructor')]),
+      data: data(),
+    }
+    emitPanels(initialPanel)
+    expect(awaitingFirstData(initialPanel.definition, client.getSnapshot().panels[0]!.data)).toBe(true)
+    latestStream().onmessage?.({
+      data: JSON.stringify({
+        type: 'data',
+        panelId: 'p_1',
+        patch: true,
+        data: { sources: { constructor: { ok: true, value: 7, at: at2 } } },
+      }),
+    })
+    const panel = client.getSnapshot().panels[0]!
+    expect(Object.hasOwn(panel.data.sources, 'constructor')).toBe(true)
+    expect(panel.data.sources['constructor']).toEqual({ ok: true, value: 7, at: at2 })
+    expect(awaitingFirstData(panel.definition, panel.data)).toBe(false)
+    expect(client.historyOf('p_1', 'constructor')).toEqual([point(7, at2)])
+  })
+})

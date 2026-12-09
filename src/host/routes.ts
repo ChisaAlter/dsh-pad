@@ -28,7 +28,18 @@ export const MAX_SSE_STREAMS = 32
 
 interface SseFrame {
   readonly key: string
+  readonly panelId?: string
   readonly bytes: Uint8Array
+}
+
+function dataEventKey(event: Extract<StreamEvent, { type: 'data' }>): string {
+  if (event.patch !== true) return `data:${event.panelId}`
+  const sourceIds = Object.keys(event.data.sources)
+  const hasAgent = event.data.agent !== undefined
+  if (sourceIds.length === 1 && !hasAgent) return `data:${event.panelId}:source:${sourceIds[0]}`
+  if (sourceIds.length === 0 && hasAgent) return `data:${event.panelId}:agent`
+  const suffix = [...sourceIds.sort(), ...(hasAgent ? ['agent'] : [])].join(',')
+  return `data:${event.panelId}:patch:${suffix}`
 }
 
 function trimSnapshotHistoryToBudget(
@@ -272,7 +283,7 @@ export function registerRoutes({ ctx, store, hub, runOptions, runner: providedRu
               close()
             }
           }
-          const writeBytes = (key: string, bytes: Uint8Array): void => {
+          const writeBytes = (key: string, bytes: Uint8Array, panelId?: string): void => {
             if (!open) return
             const previous = queue.findIndex(frame => frame.key === key)
             if (previous >= 0) queuedBytes -= queue.splice(previous, 1)[0]!.bytes.byteLength
@@ -281,7 +292,7 @@ export function registerRoutes({ ctx, store, hub, runOptions, runner: providedRu
               close(new Error('SSE 积压超过上限，请重新连接'))
               return
             }
-            queue.push({ key, bytes })
+            queue.push(panelId === undefined ? { key, bytes } : { key, panelId, bytes })
             queuedBytes += bytes.byteLength
             drain?.()
           }
@@ -302,8 +313,17 @@ export function registerRoutes({ ctx, store, hub, runOptions, runner: providedRu
                     const trimmed = trimSnapshotHistoryToBudget(event.panels, budget, sharedEncoder)
                     if (trimmed !== undefined) bytes = trimmed
                   }
+                  writeBytes('panels', bytes)
+                  return
                 }
-                writeBytes(event.type === 'data' ? `data:${event.panelId}` : 'panels', bytes)
+                if (event.patch !== true) {
+                  for (let i = queue.length - 1; i >= 0; i -= 1) {
+                    if (queue[i]!.panelId === event.panelId) {
+                      queuedBytes -= queue.splice(i, 1)[0]!.bytes.byteLength
+                    }
+                  }
+                }
+                writeBytes(dataEventKey(event), bytes, event.panelId)
               } catch {
                 close(new Error('SSE 数据无法序列化，请重新连接'))
               }

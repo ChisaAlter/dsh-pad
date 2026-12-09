@@ -3,7 +3,7 @@
  * per-source reading history, and the dock's own view state (expanded, width,
  * floating-ball and window positions, nested card layout) persisted per device.
  */
-import type { PanelAction, PanelData, PanelDefinition, PanelModelCatalog, PanelRunResult, PanelSource, PanelView, PadUpdateInfo, ReadingPoint, StreamEvent } from '../shared/types.ts'
+import type { PanelAction, PanelData, PanelDataPatch, PanelDefinition, PanelModelCatalog, PanelRunResult, PanelSource, PanelView, PadUpdateInfo, ReadingPoint, SourceReading, StreamEvent } from '../shared/types.ts'
 import { ROUTES } from '../shared/types.ts'
 import { type LayoutNode, legacyRowsToTree, normalizeTree, parseTree } from './layout.ts'
 import type { BallEdge } from './ball-position.ts'
@@ -57,14 +57,29 @@ export interface PadSnapshot {
   readonly embeddedMode: boolean
 }
 
+function isValidSources(sources: unknown): sources is Readonly<Record<string, SourceReading>> {
+  if (typeof sources !== 'object' || sources === null || Array.isArray(sources)) return false
+  return Object.values(sources).every(reading => typeof reading === 'object' && reading !== null
+    && typeof (reading as Record<string, unknown>)['ok'] === 'boolean'
+    && typeof (reading as Record<string, unknown>)['at'] === 'string')
+}
+
+function isValidAgent(agent: unknown): agent is PanelData['agent'] {
+  return agent === null || (typeof agent === 'object' && agent !== null && !Array.isArray(agent)
+    && typeof (agent as Record<string, unknown>)['at'] === 'string')
+}
+
 /** Reject malformed readings before they can poison the rendered snapshot. */
 function isPanelData(raw: unknown): raw is PanelData {
   if (typeof raw !== 'object' || raw === null) return false
   const { sources, agent } = raw as Record<string, unknown>
-  if (typeof sources !== 'object' || sources === null || Array.isArray(sources)) return false
-  if (!Object.values(sources).every(reading => typeof reading === 'object' && reading !== null
-    && typeof reading.ok === 'boolean' && typeof reading.at === 'string')) return false
-  return agent === null || (typeof agent === 'object' && agent !== null && typeof (agent as Record<string, unknown>)['at'] === 'string')
+  return isValidSources(sources) && isValidAgent(agent)
+}
+
+function isPanelDataPatch(raw: unknown): raw is PanelDataPatch {
+  if (typeof raw !== 'object' || raw === null) return false
+  const { sources, agent } = raw as Record<string, unknown>
+  return isValidSources(sources) && (agent === undefined || isValidAgent(agent))
 }
 
 const LAYOUT_KEY = 'dsh-pad:layout'
@@ -566,7 +581,7 @@ export class PadClient {
         }
         this.sourceKeys.set(panel.id, keys)
         seedPanelHistory(this.history, panel)
-        this.record(panel.id, panel.data)
+        this.record(panel.id, panel.data.sources)
       }
       const ids = new Set(event.panels.map(p => p.id))
       for (const id of this.history.keys()) if (!ids.has(id)) this.history.delete(id)
@@ -587,8 +602,37 @@ export class PadClient {
       this.reconnect()
       return
     }
-    if (event.type !== 'data' || !isPanelData(event.data)) return
-    this.record(event.panelId, event.data)
+    if (event.type !== 'data') return
+    if (event.patch === true) {
+      if (!isPanelDataPatch(event.data)) return
+      const keys = this.sourceKeys.get(event.panelId)
+      if (keys === undefined) return
+      const index = this.snapshot.panels.findIndex(p => p.id === event.panelId)
+      if (index < 0) return
+      const patchSources: Record<string, SourceReading> = {}
+      let hasKnownSource = false
+      for (const [sourceId, reading] of Object.entries(event.data.sources)) {
+        if (!keys.has(sourceId)) continue
+        Object.defineProperty(patchSources, sourceId, { value: reading, enumerable: true, writable: true, configurable: true })
+        hasKnownSource = true
+      }
+      const hasAgent = event.data.agent !== undefined
+      if (!hasKnownSource && !hasAgent) return
+      if (hasKnownSource) this.record(event.panelId, patchSources)
+      const nextPanels = this.snapshot.panels.slice()
+      const target = nextPanels[index]!
+      nextPanels[index] = {
+        ...target,
+        data: {
+          sources: hasKnownSource ? { ...target.data.sources, ...patchSources } : target.data.sources,
+          agent: hasAgent ? event.data.agent! : target.data.agent,
+        },
+      }
+      this.update({ panels: nextPanels })
+      return
+    }
+    if ((event.patch !== undefined && event.patch !== false) || !isPanelData(event.data)) return
+    this.record(event.panelId, event.data.sources)
     this.update({
       panels: this.snapshot.panels.map(p => (p.id === event.panelId ? { ...p, data: event.data } : p)),
     })
@@ -602,7 +646,7 @@ export class PadClient {
     this.freshTimer = setTimeout(() => this.update({ fresh: undefined }), 2400)
   }
 
-  private record(panelId: string, data: PanelData): void {
+  private record(panelId: string, sources: Readonly<Record<string, SourceReading>>): void {
     const keys = this.sourceKeys.get(panelId)
     if (keys === undefined) return
     let panelHistory = this.history.get(panelId)
@@ -610,7 +654,7 @@ export class PadClient {
       panelHistory = new Map()
       this.history.set(panelId, panelHistory)
     }
-    for (const [sourceId, reading] of Object.entries(data.sources)) {
+    for (const [sourceId, reading] of Object.entries(sources)) {
       if (!keys.has(sourceId) || !reading.ok || reading.value === undefined) continue
       const points = panelHistory.get(sourceId) ?? []
       const clean = mergeHistory([...points, { value: reading.value, at: reading.at }], points.length > 0 ? Date.parse(points[0]!.at) : -Infinity)

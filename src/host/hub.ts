@@ -6,7 +6,7 @@
  * (the dock is expanded and the card is not folded), so a closed browser or a
  * collapsed dock costs nothing on the Host.
  */
-import type { PanelData, PanelRecord, PanelSource, PanelView, ReadingPoint, SourceReading, StreamEvent } from '../shared/types.ts'
+import type { PanelData, PanelDataPatch, PanelRecord, PanelSource, PanelView, ReadingPoint, SourceReading, StreamEvent } from '../shared/types.ts'
 import type { ReadingCache } from './readings.ts'
 import { type SecretResolver, runSource } from './sources.ts'
 import { type PanelStore, sourcesFingerprint } from './store.ts'
@@ -144,7 +144,7 @@ export class DataHub {
   /** Send fresh data for one panel (after agent data changed). */
   pushData(panelId: string): void {
     const panel = this.store.find(panelId)
-    if (panel !== undefined) this.broadcastData(panel)
+    if (panel !== undefined) this.broadcastPatch(panel.id, { sources: {}, agent: panel.agentData ?? null })
   }
 
   /**
@@ -313,7 +313,7 @@ export class DataHub {
       }
       readings.set(sourceId, { key, reading })
       this.cache?.remember(panel.id, sourceId, key, reading)
-      this.broadcastData(current)
+      this.broadcastPatch(current.id, { sources: { [sourceId]: reading } })
       return reading
     })()
     const run: SourceRun = { key, controller, promise }
@@ -354,9 +354,9 @@ export class DataHub {
     }
   }
 
-  private broadcastData(panel: PanelRecord): void {
-    const event: StreamEvent = { type: 'data', panelId: panel.id, data: this.data(panel) }
-    for (const subscriber of this.subscribers) if (subscriber.watch.has(panel.id)) this.deliver(subscriber, event)
+  private broadcastPatch(panelId: string, data: PanelDataPatch): void {
+    const event: StreamEvent = { type: 'data', panelId, patch: true, data }
+    for (const subscriber of this.subscribers) if (subscriber.watch.has(panelId)) this.deliver(subscriber, event)
   }
 
   private broadcast(event: StreamEvent): void {
