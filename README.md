@@ -52,7 +52,7 @@
 
 ## 安装
 
-需要 dsh ≥ 0.2.1-rc.2，用 Web 界面（`dsh web`）或鲸屿桌面端。
+需要 dsh ≥ 0.2.3-alpha.2，用 Web 界面（`dsh web`）或鲸屿桌面端。
 
 插件以 **bundle** 方式登记（写进 profile 的 `dsh.profile.bundles`）。**不要**把本仓库 `cordis.patch.yml` 的内容手抄进 profile 的 `cordis.patch.yml`：那里没有对应的模块解析，启动时整个应用会起不来。
 
@@ -64,7 +64,7 @@ node scripts/doctor.mjs
 dsh plugin --profile web add /path/to/dsh-pad
 
 # 从 GitHub（仓库里带着构建好的 lib/，不需要跑构建脚本）
-dsh plugin --profile web add github:ChisaAlter/dsh-pad#v0.4.5
+dsh plugin --profile web add github:ChisaAlter/dsh-pad#v0.4.6
 ```
 
 `lib/index.js` 与 `lib/client.js` 是唯一的运行入口，本仓库把它们提交进 git，就是为了让 GitHub 安装不依赖构建脚本（pnpm 会默认拒绝执行依赖的构建脚本）。改了源码就先在插件目录跑 `npm install && npm run build`，再安装。

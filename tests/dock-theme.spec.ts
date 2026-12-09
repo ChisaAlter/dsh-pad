@@ -143,4 +143,11 @@ describe('dock surfaces', () => {
     expect(DOCK_CSS).not.toContain('.dshpad-root .dshpad-whale-add')
     expect(DOCK_CSS).toContain('.dshpad-frame-stopped{')
   })
+
+  it('avoids undefined DSH error-tertiary token and fragile CSS-module _slot selector', () => {
+    expect(DOCK_CSS).not.toContain('--dsw-alias-state-error-tertiary')
+    expect(DOCK_CSS).not.toContain('[class*="_slot"]')
+    expect(DOCK_CSS).toContain('color-mix(in srgb, var(--dshpad-danger) 10%, transparent)')
+    expect(DOCK_CSS).toContain('html.dshpad-reserve [data-conversation-scroll] nav[aria-label]{display:block}')
+  })
 })

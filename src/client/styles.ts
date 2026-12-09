@@ -177,7 +177,7 @@ export const DOCK_CSS = `
 .dshpad-card-note{margin:3px 0 0;color:var(--dshpad-fg-3);font-size:11px;line-height:16px;overflow-wrap:anywhere}
 .dshpad-card-note.is-alert{color:var(--dshpad-danger)}
 
-.dshpad-confirm{margin:0 6px 5px;padding:6px 7px;border-radius:9px;background:var(--dsw-alias-state-error-tertiary,rgba(229,72,77,.1));box-shadow:inset 0 0 0 .5px rgba(229,72,77,.32);animation:dshpad-pop .14s ease-out}
+.dshpad-confirm{margin:0 6px 5px;padding:6px 7px;border-radius:9px;background:color-mix(in srgb, var(--dshpad-danger) 10%, transparent);box-shadow:inset 0 0 0 .5px rgba(229,72,77,.32);animation:dshpad-pop .14s ease-out}
 .dshpad-confirm p{margin:0}
 .dshpad-confirm-text{font-size:12px;line-height:16px;color:var(--dshpad-fg);overflow-wrap:anywhere}
 .dshpad-confirm-hint{margin-top:2px;color:var(--dshpad-fg-3);font-size:11px;line-height:15px}
@@ -211,7 +211,7 @@ export const DOCK_CSS = `
    content layer, so the panel came up blank while its document had loaded. */
 .dshpad-frame{display:block;width:100%;border:0;background:var(--dshpad-surface);transform:translateZ(0);transition:height .2s var(--dshpad-ease)}
 .dshpad-frame.is-resizing{transition:none}
-.dshpad-frame-stopped{padding:10px;border-radius:8px;background:var(--dsw-alias-state-error-tertiary,rgba(229,72,77,.1));color:var(--dshpad-danger);font-size:12px;line-height:1.45;overflow-wrap:anywhere}
+.dshpad-frame-stopped{padding:10px;border-radius:8px;background:color-mix(in srgb, var(--dshpad-danger) 10%, transparent);color:var(--dshpad-danger);font-size:12px;line-height:1.45;overflow-wrap:anywhere}
 .dshpad-frame-handle{height:10px;margin-top:2px;display:flex;align-items:center;justify-content:center;cursor:ns-resize;touch-action:none}
 .dshpad-frame-handle::after{content:"";width:28px;height:3px;border-radius:2px;background:var(--dshpad-border);opacity:.7;transition:opacity .15s,background-color .15s}
 .dshpad-frame-handle:hover::after{opacity:1;background:var(--dshpad-fg-3)}
@@ -252,7 +252,7 @@ export const DOCK_CSS = `
      rail still sits in the conversation margin, left of the dock, so keep it as
      soon as there is room for it — opening the dock must not take it away. */
   @container (width >= 800px){
-    html.dshpad-reserve [class*="_slot"]>nav[class*="_frame"]{display:block}
+    html.dshpad-reserve [data-conversation-scroll] nav[aria-label]{display:block}
   }
 }
 [data-titlebar-density]{transition:padding-right .26s cubic-bezier(.22,.8,.24,1)}

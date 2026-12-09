@@ -830,4 +830,60 @@ describe('AgentRefresher', () => {
       await rm(dir, { recursive: true, force: true })
     }
   })
+
+  it('masks all inherited global tools with allow: [] when schemas is omitted and restrict rejects unknown names', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-pad-agent-no-schemas-'))
+    const store = new PanelStore(join(dir, 'panels.json'))
+    const panel = await store.create(definition)
+    const tools = new Map<string, ToolDefinition>()
+    const knownGlobalTools = new Set<string>(['bash', 'web_search'])
+    const restrict = vi.fn((filter: { allow?: readonly string[], deny?: readonly string[] }) => {
+      const unknown = [...(filter.allow ?? []), ...(filter.deny ?? [])].filter(name => !knownGlobalTools.has(name))
+      if (unknown.length > 0) {
+        throw new Error(`tools.restrict() names unknown global tools ${unknown.join(', ')}`)
+      }
+    })
+    let guardFn: ((exec: { name: string }) => string | undefined) | undefined
+    const guard = vi.fn((fn: (exec: { name: string }) => string | undefined) => { guardFn = fn })
+    const followup = vi.fn()
+    let resolveIdle: () => void = () => {}
+    const idle = new Promise<void>(resolve => { resolveIdle = resolve })
+    const agents = {
+      create: async (options: { setup: (ctx: unknown, agent: unknown) => Promise<void> }) => {
+        const fakeAgent = { followup, whenIdle: () => idle, cancel: () => resolveIdle() }
+        await options.setup({
+          tools: {
+            restrict,
+            guard,
+            register: (tool: ToolDefinition) => { tools.set(tool.name, tool) },
+          },
+        }, fakeAgent)
+        return { agent: fakeAgent, dispose: async () => {} }
+      },
+    }
+    const ctx = { get: (name: string) => name === 'agents' ? agents : undefined } as unknown as Context
+    const refresher = new AgentRefresher(ctx, store, {
+      timeoutMs: 10_000, concurrency: 1, retryMinutes: 5, workDir: join(dir, 'work'),
+    }, () => {})
+    try {
+      refresher.start()
+      refresher.request(panel.id)
+      await vi.waitFor(() => expect(followup).toHaveBeenCalledTimes(1))
+      expect(restrict).toHaveBeenCalledWith({ allow: [] })
+      expect(guard).toHaveBeenCalledTimes(1)
+      expect(guardFn?.({ name: 'pad_create' })).toBeDefined()
+      expect(guardFn?.({ name: 'pad_submit_data' })).toBeUndefined()
+      expect(guardFn?.({ name: 'pad_report_failure' })).toBeUndefined()
+      expect(tools.has('pad_submit_data')).toBe(true)
+      expect(tools.has('pad_report_failure')).toBe(true)
+
+      resolveIdle()
+      await vi.waitFor(() => expect(refresher.isBusy(panel.id)).toBe(false))
+    } finally {
+      refresher.stop()
+      resolveIdle()
+      const { rm } = await import('node:fs/promises')
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 })
