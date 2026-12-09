@@ -1,5 +1,5 @@
 /** One panel in the dock: header with status and actions, the frame. */
-import { type PointerEvent as ReactPointerEvent, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, type PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { PanelModelCatalog, PanelModelOption, PanelModelSelection, PanelView } from '../shared/types.ts'
 import type { PadKey } from './locales.ts'
 import type { DropZone } from './layout.ts'
@@ -102,7 +102,7 @@ function CardStatus({ t, updated, refreshing, attention, active }: {
   return <span className={`dshpad-card-meta${attention ? ' is-alert' : ''}`}>{meta}</span>
 }
 
-export function PanelCard({ view, client, theme, lang, t, clockActive, fresh, dragging, dropTarget, dropZone, onAsk, onExpand, onDragStart, height, onHeightChange, sidebarActions }: PanelCardProps) {
+export const PanelCard = memo(function PanelCard({ view, client, theme, lang, t, clockActive, fresh, dragging, dropTarget, dropZone, onAsk, onExpand, onDragStart, height, onHeightChange, sidebarActions }: PanelCardProps) {
   const [menuOpen, setMenuOpen] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [modelOpen, setModelOpen] = useState(false)
@@ -220,6 +220,26 @@ export function PanelCard({ view, client, theme, lang, t, clockActive, fresh, dr
       setFoldBusy(false)
     })
   }
+
+  const frameHistories = useCallback(
+    () => client.historiesOf(view.id) as Record<string, readonly HistoryPoint[]>,
+    [client, view.id],
+  )
+  const frameRefresh = useCallback(() => {
+    void client.act({ op: 'refresh', panelId: view.id })
+  }, [client, view.id])
+  const frameAsk = useCallback((text: string) => {
+    onAsk(text, false)
+  }, [onAsk])
+  const frameRun = useCallback(
+    (prompt: string, system?: string, signal?: AbortSignal) => client.run(view.id, prompt, system, signal),
+    [client, view.id],
+  )
+  const defaultHeightChange = useCallback((next: number | undefined) => {
+    client.setPanelHeight(view.id, next)
+  }, [client, view.id])
+  const frameHeight = onHeightChange === undefined ? (height ?? client.panelHeight(view.id)) : height
+  const frameHeightChange = onHeightChange ?? defaultHeightChange
 
   const startHeaderDrag = (event: ReactPointerEvent<HTMLElement>): void => {
     const target = event.target
@@ -378,15 +398,15 @@ export function PanelCard({ view, client, theme, lang, t, clockActive, fresh, dr
               : (
                 <PanelFrame
                   view={view}
-                  histories={() => client.historiesOf(view.id) as Record<string, readonly HistoryPoint[]>}
+                  histories={frameHistories}
                   theme={theme}
                   lang={lang}
-                  onRefresh={() => void client.act({ op: 'refresh', panelId: view.id })}
-                  onAsk={text => onAsk(text, false)}
-                  onRun={(prompt, system, signal) => client.run(view.id, prompt, system, signal)}
+                  onRefresh={frameRefresh}
+                  onAsk={frameAsk}
+                  onRun={frameRun}
                   onScriptError={setScriptError}
-                  height={onHeightChange === undefined ? client.panelHeight(view.id) : height}
-                  onHeightChange={onHeightChange ?? (next => client.setPanelHeight(view.id, next))}
+                  height={frameHeight}
+                  onHeightChange={frameHeightChange}
                   resizeLabel={t('card.resize')}
                 />
                 )}
@@ -405,4 +425,4 @@ export function PanelCard({ view, client, theme, lang, t, clockActive, fresh, dr
           )}
     </article>
   )
-}
+})

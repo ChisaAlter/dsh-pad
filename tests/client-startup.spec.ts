@@ -18,6 +18,8 @@ const platform = (id: string): unknown => {
     Component: class {},
     createContext: () => ({}),
     createElement: (type: unknown, props: unknown, ...children: unknown[]) => ({ type, props, children }),
+    memo: <T>(component: T) => component,
+    useCallback: <T>(callback: T) => callback,
     useSyncExternalStore: (_sub: unknown, get: () => unknown) => get(),
   }
   if (id === 'react/jsx-runtime') return { jsx: (type: unknown, props: unknown) => ({ type, props }), jsxs: (type: unknown, props: unknown) => ({ type, props }) }

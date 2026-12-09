@@ -16,6 +16,7 @@ const element = (type: unknown, props: any, key?: unknown): VNode => ({ type, pr
 const react = {
   Fragment: Symbol('Fragment'),
   Component: class {},
+  memo<T>(component: T) { return component },
   useState(initial: any) {
     const context = owner, index = context.next++
     if (!(index in context.values)) context.values[index] = typeof initial === 'function' ? initial() : initial
@@ -27,6 +28,7 @@ const react = {
     if (previous === undefined || !same(previous.deps, deps)) owner.values[index] = { deps, value: callback() }
     return owner.values[index].value
   },
+  useCallback<T>(callback: T, deps?: unknown[]) { return react.useMemo(() => callback, deps) as T },
   useEffect(callback: () => (() => void) | void, deps?: unknown[]) {
     const index = owner.next++, previous = owner.effects[index]
     if (previous === undefined || !same(previous.deps, deps)) owner.pending.set(index, { callback, deps })
